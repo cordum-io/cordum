@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Schemas: ids containing `{` or `}` are rejected with HTTP 400. Documents
+  stored earlier under such ids remain in Redis until an operator removes
+  them directly. The schema index is written outside the owner-checked step
+  so ordinary ids work on Redis Cluster (task-a5e549d0).
 - MCP: JSON-RPC errors no longer expose execution ids. Errors caused by
   Cordum's own stores carry a fixed message, such as `internal error`, and
   the detail is in the gateway log (#492, task-e489e0c5).
