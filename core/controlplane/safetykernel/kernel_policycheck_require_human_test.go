@@ -87,7 +87,8 @@ func TestKernel_PolicyCheck_EndToEndDecisionType_REQUIRE_HUMAN(t *testing.T) {
 						Topics:   []string{"job.test"},
 						Keywords: []string{tc.keyword},
 					},
-					Decision: "deny",
+					Decision:   "deny",
+					Reviewable: true,
 				}},
 			}
 			if err := srv.setPolicyWithInvariants(context.Background(), policy, nil, "cfg:e2e-fp", 0); err != nil {
@@ -163,7 +164,8 @@ func TestKernel_PolicyCheck_EndToEndDecisionType_HighSeverityActionBoundStaysDen
 				Topics:   []string{"job.test"},
 				Keywords: []string{"AKIA"},
 			},
-			Decision: "deny",
+			Decision:   "deny",
+			Reviewable: true,
 		}},
 	}
 	if err := srv.setPolicyWithInvariants(context.Background(), policy, nil, "cfg:e2e-action-bound", 0); err != nil {
