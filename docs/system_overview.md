@@ -194,7 +194,7 @@ JetStream (optional):
 - Workflow engine:
   - `wf:def:<workflow_id>` (definitions)
   - `wf:run:<run_id>` plus run indexes (`wf:runs:*`)
-  - `wf:run:timeline:<run_id>` (append-only timeline)
+  - `wf:run:timeline:<run_id>` (run timeline: newest 1000 entries, deleted with its run)
   - `wf:run:idempotency:<key>` (idempotency mapping)
 - DLQ:
   - `dlq:entry:<job_id>`, `dlq:index`
