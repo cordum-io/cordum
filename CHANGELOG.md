@@ -12,6 +12,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Safety kernel: under enforce, a legacy raw policy signature sidecar whose value
+  is empty or not 64 bytes is refused as malformed (`ErrBundleSignatureMalformed`),
+  like the JSON format; it was refused with a generic error (task-b8b18528).
+
 - Safety Kernel: output scanner loading applies deterministic name precedence,
   and policy snapshots identify the installed scanner definitions. Review
   `OUTPUT_SCANNERS_PATH` to keep one definition per normalized scanner name and
