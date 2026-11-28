@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -597,9 +598,15 @@ func toProtoOutputFindings(findings []outputFinding) []*pb.OutputFinding {
 }
 
 func compileOutputRules(policy *config.SafetyPolicy, registry map[string]OutputScanner) []compiledOutputRule {
+	rules, _ := compileOutputRulesChecked(policy, registry)
+	return rules
+}
+
+func compileOutputRulesChecked(policy *config.SafetyPolicy, registry map[string]OutputScanner) ([]compiledOutputRule, error) {
 	if policy == nil || len(policy.OutputRules) == 0 {
-		return nil
+		return nil, nil
 	}
+	var problems []error
 	out := make([]compiledOutputRule, 0, len(policy.OutputRules))
 	for _, rule := range policy.OutputRules {
 		if rule.Enabled != nil && !*rule.Enabled {
@@ -608,7 +615,7 @@ func compileOutputRules(policy *config.SafetyPolicy, registry map[string]OutputS
 		decision, ok := parseOutputDecision(rule.Decision)
 		if !ok {
 			slog.Warn("safety-kernel: skipping output rule, invalid decision", "rule", rule.ID, "decision", rule.Decision)
-			continue
+			problems = append(problems, fmt.Errorf("output rule %q: invalid decision %q", rule.ID, rule.Decision))
 		}
 
 		maxBytes := rule.Match.MaxOutputBytes
@@ -616,29 +623,14 @@ func compileOutputRules(policy *config.SafetyPolicy, registry map[string]OutputS
 			maxBytes = rule.Match.OutputSizeGt
 		}
 
-		patterns := make([]compiledOutputPattern, 0, len(rule.Match.ContentPatterns))
-		for _, raw := range rule.Match.ContentPatterns {
-			pat := strings.TrimSpace(raw)
-			if pat == "" {
-				continue
-			}
-			if err := validateRegexComplexity(pat); err != nil {
-				slog.Warn("safety-kernel: rejecting output rule pattern", "rule", rule.ID, "pattern", pat, "err", err)
-				regexRejectedTotal.Inc()
-				continue
-			}
-			compiled, err := regexp.Compile(pat)
-			if err != nil {
-				slog.Warn("safety-kernel: skipping output rule pattern", "rule", rule.ID, "pattern", pat, "err", err)
-				continue
-			}
-			patterns = append(patterns, compiledOutputPattern{raw: pat, re: compiled})
-		}
-		if len(rule.Match.ContentPatterns) > 0 && len(patterns) == 0 {
+		patterns, patternErr := compileRulePatterns("output", rule.ID, rule.Match.ContentPatterns)
+		problems = append(problems, patternErr)
+		scanners := mergeScannerLists(rule.Match.Scanners, rule.Match.Detectors)
+		problems = append(problems, validateRuleScanners("output", rule.ID, scanners, registry))
+		if !ok || (len(rule.Match.ContentPatterns) > 0 && len(patterns) == 0) {
 			continue
 		}
 
-		scanners := mergeScannerLists(rule.Match.Scanners, rule.Match.Detectors)
 		warnUnknownScanners(strings.TrimSpace(rule.ID), scanners, registry)
 		out = append(out, compiledOutputRule{
 			id:             strings.TrimSpace(rule.ID),
@@ -657,7 +649,7 @@ func compileOutputRules(policy *config.SafetyPolicy, registry map[string]OutputS
 			hasError:       rule.Match.HasError,
 		})
 	}
-	return out
+	return out, errors.Join(problems...)
 }
 
 func parseOutputDecision(raw string) (pb.OutputDecision, bool) {
@@ -777,8 +769,8 @@ func knownScannerNames(scanners map[string]OutputScanner) []string {
 // ONLY and does NOT drop the names from the rule: pruning a rule's only scanner
 // to an empty list would flip it from inert into a metadata-only match-all
 // (over-block) in evaluate{Input,Output}Rule. On a default-deny component the
-// fix for a typo'd detector is a loud signal, not a silent skip and not a
-// hard policy-load failure (which would brick the kernel on one bad name).
+// lenient compiler preserves the rule; candidate validation separately rejects
+// the whole policy before activation when a scanner reference is unknown.
 func warnUnknownScanners(ruleID string, names []string, scanners map[string]OutputScanner) {
 	unknown := unknownScannerNames(names, scanners)
 	if len(unknown) == 0 {

@@ -1,8 +1,9 @@
 package safetykernel
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
-	"regexp"
 	"strings"
 
 	"github.com/cordum/cordum/core/infra/config"
@@ -42,9 +43,15 @@ type inputEvaluateRequest struct {
 
 // compileInputRules mirrors compileOutputRules for input-side content scanning.
 func compileInputRules(policy *config.SafetyPolicy, registry map[string]OutputScanner) []compiledInputRule {
+	rules, _ := compileInputRulesChecked(policy, registry)
+	return rules
+}
+
+func compileInputRulesChecked(policy *config.SafetyPolicy, registry map[string]OutputScanner) ([]compiledInputRule, error) {
 	if policy == nil || len(policy.InputRules) == 0 {
-		return nil
+		return nil, nil
 	}
+	var problems []error
 	out := make([]compiledInputRule, 0, len(policy.InputRules))
 	for _, rule := range policy.InputRules {
 		if rule.Enabled != nil && !*rule.Enabled {
@@ -52,12 +59,14 @@ func compileInputRules(policy *config.SafetyPolicy, registry map[string]OutputSc
 		}
 
 		decision := strings.ToLower(strings.TrimSpace(rule.Decision))
+		validDecision := true
 		switch decision {
 		case "deny", "require_approval", "require-approval", "require_human":
 			// valid
 		default:
 			slog.Warn("safety-kernel: skipping input rule, invalid decision", "rule", rule.ID, "decision", rule.Decision)
-			continue
+			problems = append(problems, fmt.Errorf("input rule %q: invalid decision %q", rule.ID, rule.Decision))
+			validDecision = false
 		}
 
 		maxBytes := rule.Match.MaxInputBytes
@@ -65,38 +74,21 @@ func compileInputRules(policy *config.SafetyPolicy, registry map[string]OutputSc
 			maxBytes = rule.Match.InputSizeGt
 		}
 
-		// Compile regex patterns with ReDoS protection (reuses validateRegexComplexity).
-		patterns := make([]compiledOutputPattern, 0, len(rule.Match.ContentPatterns))
-		for _, raw := range rule.Match.ContentPatterns {
-			pat := strings.TrimSpace(raw)
-			if pat == "" {
-				continue
-			}
-			if err := validateRegexComplexity(pat); err != nil {
-				slog.Warn("safety-kernel: rejecting input rule pattern", "rule", rule.ID, "pattern", pat, "err", err)
-				regexRejectedTotal.Inc()
-				continue
-			}
-			compiled, err := regexp.Compile(pat)
-			if err != nil {
-				slog.Warn("safety-kernel: skipping input rule pattern", "rule", rule.ID, "pattern", pat, "err", err)
-				continue
-			}
-			patterns = append(patterns, compiledOutputPattern{raw: pat, re: compiled})
-		}
-		if len(rule.Match.ContentPatterns) > 0 && len(patterns) == 0 {
-			continue
-		}
+		patterns, patternErr := compileRulePatterns("input", rule.ID, rule.Match.ContentPatterns)
+		problems = append(problems, patternErr)
 
 		// Validate scope config at compile time.
-		if rule.Match.Scope != nil {
-			if err := validateScopeConfig(rule.Match.Scope); err != nil {
-				slog.Warn("safety-kernel: skipping input rule, invalid scope config", "rule", rule.ID, "err", err)
-				continue
-			}
+		scopeErr := validateScopeConfig(rule.Match.Scope)
+		if scopeErr != nil {
+			slog.Warn("safety-kernel: skipping input rule, invalid scope config", "rule", rule.ID, "err", scopeErr)
+			problems = append(problems, fmt.Errorf("input rule %q: invalid scope: %w", rule.ID, scopeErr))
 		}
 
 		scannerList := mergeScannerLists(rule.Match.Scanners, rule.Match.Detectors)
+		problems = append(problems, validateRuleScanners("input", rule.ID, scannerList, registry))
+		if !validDecision || scopeErr != nil || (len(rule.Match.ContentPatterns) > 0 && len(patterns) == 0) {
+			continue
+		}
 		warnUnknownScanners(strings.TrimSpace(rule.ID), scannerList, registry)
 		ruleTier := rule.Tier
 		if strings.TrimSpace(ruleTier) == "" {
@@ -130,7 +122,7 @@ func compileInputRules(policy *config.SafetyPolicy, registry map[string]OutputSc
 			scope:        rule.Match.Scope,
 		})
 	}
-	return out
+	return out, errors.Join(problems...)
 }
 
 func selectInputRulesForScope(
