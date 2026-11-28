@@ -153,15 +153,13 @@ func TestDispatchConstraintsNoWorkersRetry(t *testing.T) {
 
 func TestDispatchConstraintsApprovalAndTenantSlot(t *testing.T) {
 	h := newApprovalHarness(t, defaultRouting())
+	constraints := schedulerOnlyConstraints()
+	constraints.Sandbox.Isolated = true
+	h.kernel.record.Constraints = constraints
 	req := &pb.JobRequest{JobId: "approved-constrained", Topic: "job.default", TenantId: "tenant-a"}
 	h.awaitApproval(req)
-	record, err := h.store.GetSafetyDecision(testCtx(t), req.JobId)
-	require.NoError(t, err)
-	record.Constraints = schedulerOnlyConstraints()
-	record.Constraints.Sandbox.Isolated = true
-	require.NoError(t, h.store.SetSafetyDecision(testCtx(t), req.JobId, record))
 	require.NoError(t, h.engine.handleJobRequest(h.approve(req.JobId), "trace"))
-	assertConstraintDispatch(t, h.bus, record.Constraints, "")
+	assertConstraintDispatch(t, h.bus, constraints, "")
 	state, err := h.store.GetState(testCtx(t), req.JobId)
 	require.NoError(t, err)
 	require.Equal(t, JobStateDenied, state)

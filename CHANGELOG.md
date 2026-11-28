@@ -12,6 +12,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Edge agentd: when a hook call stops waiting for an evaluation it shares with identical calls, nothing more is written to its event buffer after it returns (task-e515dc32).
+
+- Job approvals compare the full policy identity, including policy bundles,
+  when checking for drift. Pending approvals re-check current policy after
+  drift, and approved jobs re-check it at dispatch: a current deny stops the
+  job, and an approval satisfies an approval requirement only under the same
+  policy identity. Upgrade: existing approvals are re-checked at their next
+  dispatch; if the policy changed and still requires approval, the job returns
+  to approval. No configuration changes are required (M1-R09B).
+
 - Safety kernel: graceful shutdown now also stops the admin HTTP server, and
   `safetykernel.RunWithEntitlementsContext` runs the kernel until its context
   is cancelled, so gateway tests stop the in-process kernels they start

@@ -31,6 +31,7 @@ type approvalHarness struct {
 	bus      *fakeBus
 	registry *MemoryRegistry
 	engine   *Engine
+	kernel   *fixedSafetyRecordChecker
 }
 
 func newApprovalHarness(t *testing.T, routing PoolRouting) *approvalHarness {
@@ -53,7 +54,7 @@ func newApprovalHarness(t *testing.T, routing PoolRouting) *approvalHarness {
 	}}
 	bus := &fakeBus{}
 	engine := NewEngine(bus, kernel, registry, NewLeastLoadedStrategy(routing), js, nil)
-	return &approvalHarness{t: t, store: js, bus: bus, registry: registry, engine: engine}
+	return &approvalHarness{t: t, store: js, bus: bus, registry: registry, engine: engine, kernel: kernel}
 }
 
 func defaultRouting() PoolRouting {
@@ -191,9 +192,11 @@ func TestApprovalBinding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hash: %v", err)
 	}
-	pinned := SafetyDecisionRecord{Decision: SafetyRequireApproval, ApprovalRequired: true, PolicySnapshot: "snap-1|cfg:b", JobHash: hash}
+	pinned := SafetyDecisionRecord{Decision: SafetyRequireApproval, ApprovalRequired: true, PolicySnapshot: "snap-1|cfg:a", JobHash: hash}
 	drifted := pinned
 	drifted.PolicySnapshot = "snap-2"
+	overlayDrifted := pinned
+	overlayDrifted.PolicySnapshot = "snap-1|cfg:b"
 	changed := proto.Clone(req).(*pb.JobRequest)
 	changed.Labels["amount"] = "50000"
 	gate := &pb.JobRequest{JobId: "g", Topic: capsdk.SubjectWorkflowApprovalGate, Labels: map[string]string{"approval_granted": "true"}}
@@ -221,6 +224,7 @@ func TestApprovalBinding(t *testing.T) {
 		{"approve without approver", req, pinned, ApprovalRecord{Decision: ApprovalDecisionApprove}, errNoRecordedApproval},
 		{"request changed", changed, pinned, approved, errApprovalHashMismatch},
 		{"snapshot drifted", req, drifted, approved, errApprovalSnapshotMismatch},
+		{"overlay drifted", req, overlayDrifted, approved, errApprovalSnapshotMismatch},
 		{"workflow gate skips snapshot", gate, gatePinned, approved, nil},
 		{"workflow gate still needs a human", gate, gatePinned, ApprovalRecord{}, errNoRecordedApproval},
 		{"retry after the fast path", req, allowed, approved, nil},

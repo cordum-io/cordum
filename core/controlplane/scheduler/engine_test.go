@@ -3022,7 +3022,11 @@ func assertDecisionIssuerChain(t *testing.T, logged model.DecisionLogRecord, sto
 func TestCheckSafetyDecisionApprovalGrantedAppendsDecisionLog(t *testing.T) {
 	store := newFakeJobStore()
 	decisionLog := &fakeDecisionLogStore{}
-	engine := NewEngine(&fakeBus{}, NewSafetyBasic(), newTestRegistry(t), NewNaiveStrategy(), store, nil).
+	safety := &fixedSafetyRecordChecker{record: SafetyDecisionRecord{
+		Decision: SafetyRequireApproval, ApprovalRequired: true,
+		PolicySnapshot: "snap-approved|sha256:abc", RuleID: "rule-approved",
+	}}
+	engine := NewEngine(&fakeBus{}, safety, newTestRegistry(t), NewNaiveStrategy(), store, nil).
 		WithDependencies(Dependencies{DecisionLog: decisionLog})
 
 	req := &pb.JobRequest{
