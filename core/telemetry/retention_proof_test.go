@@ -43,8 +43,8 @@ func TestRetentionProofDIC13(t *testing.T) {
 		requireNoTrace(t, client, marker)
 		requireNoTrace(t, client, dated)
 	})
-// The TTL removes the text marker; a later save's score cutoff must also
-// remove the expired key's name from the history.
+	// The TTL removes the text marker; a later save's score cutoff must also
+	// remove the expired key's name from the history.
 	t.Run("ttl", func(t *testing.T) {
 		mr, client, marker := newProofRedis(t)
 		s := NewStoreWithClient(client)
