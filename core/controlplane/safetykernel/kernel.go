@@ -1053,11 +1053,8 @@ func (s *server) evaluate(ctx context.Context, req *pb.PolicyCheckRequest, metho
 				ruleDecision := pb.DecisionType_DECISION_TYPE_REQUIRE_HUMAN
 				switch rule.decision {
 				case "deny":
-					// Per task-96f931fe architect amendment comment-79a9e609:
-					// downgrade DENY → REQUIRE_HUMAN when the matched finding
-					// falls below the configured severity/confidence floor OR
-					// the request has no ActionDescriptor (prompt-only). DoD #4
-					// authorizes this routing for "truly ambiguous" cases.
+					// Only reviewable rules may route matches below the configured
+					// thresholds (or opted-in prompt-only matches) to approval.
 					if !shouldDowngradeDenyToRequireHuman(rule, findings, input.Action, requireHumanThreshold) {
 						ruleDecision = pb.DecisionType_DECISION_TYPE_DENY
 					}
