@@ -25,6 +25,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   the plan's bundle limit remain skipped and logged as
   `custom policy bundle skipped by tier limit` (task-38e28b7b).
 
+- Edge sessions: an idempotent replay of `POST /api/v1/edge/sessions` reports `session.assurance_state` from the session's current facts, as get and list do, so a session that has ended or whose heartbeat has lapsed replays as `stale` (task-bb5151fe).
+
 - Audit: the NATS audit consumer logs a SIEM export failure and counts it in
   `cordum_audit_events_dropped_total{reason="export_failed"}`. The bus acks the
   message, so a failed export is not retried (task-02211eed).

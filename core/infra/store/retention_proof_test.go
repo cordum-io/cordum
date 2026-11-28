@@ -46,7 +46,7 @@ func TestRetentionProofDIC11(t *testing.T) {
 }
 
 // TestRetentionProofDIC22: one job through every DI-C22 writer, then a
-// terminal transition, then JOB_META_TTL.
+// terminal transition, the worker's 1000-job trim, then JOB_META_TTL.
 func TestRetentionProofDIC22(t *testing.T) {
 	const ttl = time.Hour
 	t.Setenv("JOB_META_TTL", ttl.String())
@@ -103,6 +103,20 @@ func TestRetentionProofDIC22(t *testing.T) {
 		t.Fatalf("SetStateWithContext(succeeded): %v", err)
 	}
 	requireNoFamily(t, client, marker, "job:deadline:", "job:tenant:active:")
+	for i := 0; i < 1000; i++ {
+		id := fmt.Sprintf("newer-%04d", i)
+		// Submission gives the metadata its TTL before worker assignment.
+		if err := s.SetJobMeta(ctx, &pb.JobRequest{JobId: id}); err != nil {
+			t.Fatalf("SetJobMeta(newer %d): %v", i, err)
+		}
+		if err := s.SetWorkerID(ctx, id, worker); err != nil {
+			t.Fatalf("SetWorkerID(newer %d): %v", i, err)
+		}
+		if i == 998 {
+			requireTrace(t, client, jobID, "worker:jobs:")
+		}
+	}
+	requireNoFamily(t, client, jobID, "worker:jobs:")
 	expireJustPast(t, mr, client, ttl, marker,
 		"job:meta:", "job:state:", "job:result_ptr:", "job:req:", "job:decisions:",
 		"job:"+jobID+":output_decision", jobRuntimeKey(jobID), "worker:jobs:",
@@ -188,21 +202,37 @@ func TestRetentionProofDIC28(t *testing.T) {
 	requireNoTrace(t, client, marker)
 }
 
-// TestRetentionProofDIC37 relies on key expiry of the run record and its idx:t
-// and idx:ds keys, which CreateRun gives the run TTL; it calls no cleanup by
-// name.
+// TestRetentionProofDIC37 keeps the tenant index alive with a later create
+// while the record and dataset index expire. Another create after the
+// wall-clock cutoff must prune the expired run's tenant index member.
 func TestRetentionProofDIC37(t *testing.T) {
-	t.Setenv("CORDUM_EVAL_RUN_TTL_SECONDS", "1")
+	t.Setenv("CORDUM_EVAL_RUN_TTL_SECONDS", "3")
 	mr, client, marker := newProofRedis(t)
+	ctx := context.Background()
 	s := NewEvalRunStoreFromClient(client)
-	if err := s.CreateRun(context.Background(), runner.RunResult{
+	record := runner.RunResult{
 		RunID: marker + "-run", DatasetID: marker + "-ds", Tenant: "tenant-dic37", StartedAt: time.Now().UTC(),
 		Entries: []runner.EntryResult{{EntryID: "entry-1", Reason: "output " + marker}},
-	}); err != nil {
+	}
+	if err := s.CreateRun(ctx, record); err != nil {
 		t.Fatalf("CreateRun: %v", err)
 	}
-	expireJustPast(t, mr, client, time.Second, marker,
-		"eval:run:tenant-dic37:rec:", "eval:run:tenant-dic37:idx:t:", "eval:run:tenant-dic37:idx:ds:")
+	families := []string{"eval:run:tenant-dic37:rec:", "eval:run:tenant-dic37:idx:t:", "eval:run:tenant-dic37:idx:ds:"}
+	requireTrace(t, client, marker, families...)
+	mr.FastForward(2 * time.Second)
+	requireTrace(t, client, marker, families...)
+	later := runner.RunResult{RunID: "run-later", DatasetID: "ds-later", Tenant: record.Tenant, StartedAt: time.Now().UTC()}
+	if err := s.CreateRun(ctx, later); err != nil {
+		t.Fatalf("later CreateRun: %v", err)
+	}
+	mr.FastForward(2 * time.Second)
+	requireNoFamily(t, client, marker, "eval:run:tenant-dic37:rec:", "eval:run:tenant-dic37:idx:ds:")
+	requireTrace(t, client, record.RunID, "eval:run:tenant-dic37:idx:t:")
+	time.Sleep(time.Until(record.StartedAt.Add(3*time.Second + 50*time.Millisecond)))
+	later.RunID, later.StartedAt = "run-later-2", time.Now().UTC()
+	if err := s.CreateRun(ctx, later); err != nil {
+		t.Fatalf("second later CreateRun: %v", err)
+	}
 	requireNoTrace(t, client, marker)
 }
 
@@ -296,8 +326,11 @@ func requireNoTrace(t *testing.T, client redis.UniversalClient, marker string) {
 	}
 }
 
+// TestRetentionProofDIC06 keeps shared indexes alive with a later append while
+// the record expires. An unfiltered query removes its primary index member;
+// another append after the wall-clock cutoff trims its remaining verdict member.
 func TestRetentionProofDIC06(t *testing.T) {
-	t.Setenv("CORDUM_DECISION_LOG_TTL_SECONDS", "1")
+	t.Setenv("CORDUM_DECISION_LOG_TTL_SECONDS", "3")
 	mr, client, marker := newProofRedis(t)
 	ctx := context.Background()
 	s := NewRedisDecisionLogStoreFromClient(client)
@@ -317,19 +350,34 @@ func TestRetentionProofDIC06(t *testing.T) {
 	}
 	requireTrace(t, client, marker, "gov:dec:tenant-dic06:rec:",
 		"gov:dec:tenant-dic06:idx:rule:", "gov:dec:tenant-dic06:idx:agent:", "gov:dec:tenant-dic06:idx:topic:")
-	expireJustPast(t, mr, client, time.Second, recordID, "gov:dec:tenant-dic06:rec:", "gov:dec:tenant-dic06:idx:t:",
+	families := []string{"gov:dec:tenant-dic06:rec:", "gov:dec:tenant-dic06:idx:t:",
 		"gov:dec:tenant-dic06:idx:rule:", "gov:dec:tenant-dic06:idx:agent:", "gov:dec:tenant-dic06:idx:topic:",
-		"gov:dec:tenant-dic06:idx:verdict:deny:")
-	// The index trim cutoff reads the wall clock, not miniredis time.
-	time.Sleep(time.Until(time.UnixMilli(record.Timestamp).Add(time.Second + 50*time.Millisecond)))
-	if err := s.AppendDecision(ctx, model.DecisionLogRecord{
+		"gov:dec:tenant-dic06:idx:verdict:deny:"}
+	requireTrace(t, client, recordID, families...)
+	mr.FastForward(2 * time.Second)
+	requireTrace(t, client, recordID, families...)
+	later := model.DecisionLogRecord{
 		Tenant: tenant, JobID: "job-later", RuleID: "rule-later", AgentID: "agent-later",
 		Topic: "job.later", Verdict: model.SafetyDeny,
-	}); err != nil {
+	}
+	if err := s.AppendDecision(ctx, later); err != nil {
 		t.Fatalf("later AppendDecision: %v", err)
 	}
+	requireTrace(t, client, recordID, "gov:dec:tenant-dic06:rec:", "gov:dec:tenant-dic06:idx:t:", "gov:dec:tenant-dic06:idx:verdict:deny:")
+	mr.FastForward(2 * time.Second)
+	requireNoFamily(t, client, recordID, "gov:dec:tenant-dic06:rec:", "gov:dec:tenant-dic06:idx:rule:",
+		"gov:dec:tenant-dic06:idx:agent:", "gov:dec:tenant-dic06:idx:topic:")
+	requireTrace(t, client, recordID, "gov:dec:tenant-dic06:idx:t:", "gov:dec:tenant-dic06:idx:verdict:deny:")
 	if _, err := s.QueryDecisions(ctx, model.DecisionQuery{Tenant: tenant}); err != nil {
 		t.Fatalf("unfiltered QueryDecisions: %v", err)
+	}
+	requireNoFamily(t, client, recordID, "gov:dec:tenant-dic06:idx:t:")
+	requireTrace(t, client, recordID, "gov:dec:tenant-dic06:idx:verdict:deny:")
+	// The index trim cutoff reads the wall clock, not miniredis time.
+	time.Sleep(time.Until(time.UnixMilli(record.Timestamp).Add(3*time.Second + 50*time.Millisecond)))
+	later.JobID = "job-later-2"
+	if err := s.AppendDecision(ctx, later); err != nil {
+		t.Fatalf("second later AppendDecision: %v", err)
 	}
 	requireNoTrace(t, client, marker)
 	requireNoTrace(t, client, recordID)
