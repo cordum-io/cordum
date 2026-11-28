@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -376,18 +378,29 @@ func (s *keywordScanner) Scan(content []byte) []outputFinding {
 	findings := make([]outputFinding, 0, 4)
 	for _, kw := range s.keywords {
 		idx := 0
+		originalPos, foldedPos := 0, 0
+		originalOffset := func(target int) int {
+			for foldedPos < target {
+				r, size := utf8.DecodeRune(content[originalPos:])
+				originalPos += size
+				foldedPos += utf8.RuneLen(unicode.ToLower(r))
+			}
+			return originalPos
+		}
 		for {
 			pos := strings.Index(text[idx:], kw.lower)
 			if pos < 0 {
 				break
 			}
 			absPos := idx + pos
+			start := originalOffset(absPos)
+			end := originalOffset(absPos + len(kw.lower))
 			findings = append(findings, outputFinding{
 				Type:           "keyword_match",
 				Severity:       kw.severity,
 				Detail:         "keyword matched: " + kw.original,
-				Offset:         int64(absPos),
-				Length:         int64(len(kw.lower)),
+				Offset:         int64(start),
+				Length:         int64(end - start),
 				Scanner:        scannerName,
 				Confidence:     1.0,
 				MatchedPattern: truncateFinding(kw.original, 160),
