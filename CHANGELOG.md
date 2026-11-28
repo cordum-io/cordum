@@ -10,6 +10,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Safety Kernel: output scanner loading applies deterministic name precedence,
+  and policy snapshots identify the installed scanner definitions. Review
+  `OUTPUT_SCANNERS_PATH` to keep one definition per normalized scanner name and
+  identical configuration across replicas (task-e8c671bc).
+
 - Case-insensitive keyword redaction preserves surrounding UTF-8 text and masks
   the full matched keyword.
 - Audit: after HMAC activation, every later event requires a valid signature;
