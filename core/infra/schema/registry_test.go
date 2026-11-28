@@ -12,6 +12,44 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+func TestRegistryRejectsBraceIDs(t *testing.T) {
+	for _, id := range []string{"a{b}", "a}b", "a{b"} {
+		for _, method := range []string{"register", "delete", "register-owned", "delete-owned", "get-owned"} {
+			t.Run(id+"/"+method, func(t *testing.T) {
+				mr := miniredis.RunT(t)
+				reg, err := NewRegistry("redis://" + mr.Addr())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = reg.Close() })
+				before, commands := mr.Dump(), mr.CommandCount()
+				switch method {
+				case "register":
+					err = reg.Register(t.Context(), id, []byte("document"))
+				case "delete":
+					err = reg.Delete(t.Context(), id)
+				case "register-owned":
+					err = reg.RegisterOwned(t.Context(), id, "a", []byte("document"))
+				case "delete-owned":
+					err = reg.DeleteOwned(t.Context(), id, "a")
+				case "get-owned":
+					var data []byte
+					data, err = reg.GetOwned(t.Context(), id, "a")
+					if len(data) != 0 {
+						t.Fatalf("invalid id returned bytes: %q", data)
+					}
+				}
+				if !errors.Is(err, ErrInvalidID) {
+					t.Fatalf("error = %v, want ErrInvalidID", err)
+				}
+				if mr.Dump() != before || mr.CommandCount() != commands {
+					t.Fatal("invalid id reached Redis")
+				}
+			})
+		}
+	}
+}
+
 func TestRegistryValidate(t *testing.T) {
 	mr := miniredis.RunT(t)
 	reg, err := NewRegistry("redis://" + mr.Addr())
