@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Scheduler: the deadline sweep re-checks the job's live deadline immediately
+  before marking it TIMEOUT, so an extension visible at that check is not
+  timed out from a stale sweep result (task-e2133924).
+
 - MCP: JSON-RPC errors no longer expose execution ids. Errors caused by
   Cordum's own stores carry a fixed message, such as `internal error`, and
   the detail is in the gateway log (#492, task-e489e0c5).
