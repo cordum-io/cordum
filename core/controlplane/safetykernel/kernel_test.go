@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -692,18 +693,11 @@ default_decision: maybe
 		configKey:   "bundles",
 	}
 	policy, _, _, err := loader.loadFragments(context.Background())
-	// Malformed fragments are now skipped instead of failing all
-	if err != nil {
-		t.Fatalf("expected no error (malformed fragments should be skipped): %v", err)
+	if !errors.Is(err, errInvalidPolicyCandidate) || !strings.Contains(err.Error(), `bundle "invalid"`) {
+		t.Fatalf("expected rejection naming malformed bundle, got %v", err)
 	}
-	// The valid fragment should still be loaded
-	if policy == nil {
-		t.Fatalf("expected policy from valid fragment to be loaded")
-	}
-	// Verify the valid fragment's rule is present
-	resp := policy.Evaluate(config.PolicyInput{Tenant: "default", Topic: "job.ops.deploy"})
-	if resp.Decision != "require_approval" {
-		t.Fatalf("expected require_approval from valid fragment, got %q", resp.Decision)
+	if policy != nil {
+		t.Fatalf("invalid candidate returned a partial policy: %+v", policy)
 	}
 }
 

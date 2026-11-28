@@ -476,24 +476,37 @@ func loadTopicDeriverEntries(ctx context.Context, cfgSvc *configsvc.Service) ([]
 	return entries, nil
 }
 
-// reloadTagDerivers keeps the last applied registry and digest on read failure.
-func (s *server) reloadTagDerivers(ctx context.Context, cfgSvc *configsvc.Service) {
+// candidateTagDerivers reads without activating; read failures retain the live digest.
+func (s *server) candidateTagDerivers(ctx context.Context, cfgSvc *configsvc.Service) ([]topicDeriverEntry, string) {
 	if cfgSvc == nil || s.tagDeriverRegistry == nil {
-		return
+		return nil, s.tagDeriverDigest
 	}
 	entries, err := loadTopicDeriverEntries(ctx, cfgSvc)
 	if err != nil {
 		slog.Warn("safety-kernel: tag deriver reload failed", "err", err)
-		return
+		return nil, s.tagDeriverDigest
 	}
 	data, err := json.Marshal(entries)
 	if err != nil {
 		slog.Warn("safety-kernel: tag deriver identity failed", "err", err)
+		return nil, s.tagDeriverDigest
+	}
+	digest := sha256.Sum256(data)
+	return entries, hex.EncodeToString(digest[:])
+}
+
+// reloadTagDerivers is the startup path, after the policy candidate is validated.
+func (s *server) reloadTagDerivers(ctx context.Context, cfgSvc *configsvc.Service) {
+	entries, digest := s.candidateTagDerivers(ctx, cfgSvc)
+	s.applyTagDerivers(entries, digest)
+}
+
+func (s *server) applyTagDerivers(entries []topicDeriverEntry, digest string) {
+	if digest == s.tagDeriverDigest {
 		return
 	}
 	n := loadTagDeriversFromTopics(s.tagDeriverRegistry, entries)
-	digest := sha256.Sum256(data)
-	s.tagDeriverDigest = hex.EncodeToString(digest[:])
+	s.tagDeriverDigest = digest
 	if n > 0 {
 		slog.Info("safety-kernel: tag derivers reloaded from topic registry", "count", n)
 	}

@@ -121,6 +121,9 @@ type server struct {
 	// Only startup and the policy-watch goroutine read/write these digests.
 	scannerDigest    string
 	tagDeriverDigest string
+	// Only startup and the policy-watch goroutine access candidate rejection state.
+	policyAuditSender      audit.AuditSender
+	lastCandidateRejection string
 
 	// actionGatePipeline runs deterministic pre-rule action-layer gates
 	// (tenant / file / url / mcp / mutation / provenance) when an
@@ -374,9 +377,13 @@ func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementReso
 	policySource := policySourceFromEnv(cfg.SafetyPolicyPath)
 	loader := newPolicyLoader(cfg, policySource, resolver)
 	defer loader.Close()
+	scanners, scannerDigest := loadOutputScannersWithDigest()
 	policy, invariants, snapshot, customBundleCount, err := loader.Load(context.Background())
 	if err != nil {
 		return fmt.Errorf("load safety policy: %w", err)
+	}
+	if err := ValidatePolicyCandidate(applyKernelInvariants(policy, invariants), scanners); err != nil {
+		return fmt.Errorf("load safety policy: %w: %w", errInvalidPolicyCandidate, err)
 	}
 
 	var natsBus *bus.NatsBus
@@ -413,7 +420,6 @@ func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementReso
 	}
 	tagRegistry := NewTagDeriverRegistry()
 	registerBuiltinTagDerivers(tagRegistry)
-	scanners, scannerDigest := loadOutputScannersWithDigest()
 
 	srv := &server{
 		cacheTTL:           parseDurationEnv(envDecisionCacheTTL),
@@ -469,6 +475,7 @@ func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementReso
 	// Gate denials share the shadow audit publisher; without one they are
 	// only logged, and boot does not fail on that.
 	auditSender, auditSenderErr := chooseShadowAuditSender(natsBus)
+	srv.policyAuditSender = actionGateAuditSender(auditSender, auditSenderErr)
 	if err := wireActionGatePipeline(srv, actionGateAuditSender(auditSender, auditSenderErr)); err != nil {
 		return fmt.Errorf("wire action gate pipeline: %w", err)
 	}
@@ -1602,29 +1609,29 @@ func (s *server) reloadPolicy(ctx context.Context, loader *policyLoader, trigger
 	}
 
 	policy, invariants, snapshot, customBundleCount, err := loader.Load(ctx)
-	if err == nil {
-		// Install derivers before the identity comparison and decision-cache clear.
-		s.reloadTagDerivers(ctx, loader.configSvc)
-		snapshot, err = s.policyIdentity(snapshot, policy, invariants)
-	}
 	if err != nil {
-		if ctx.Err() != nil {
-			return err
-		}
-		slog.Error("safety-kernel: policy reload failed", "err", err, "trigger", trigger)
-		return err
+		return s.policyReloadError(ctx, trigger, err)
+	}
+	entries, deriverDigest := s.candidateTagDerivers(ctx, loader.configSvc)
+	snapshot, err = s.policyIdentityWithDerivers(snapshot, policy, invariants, deriverDigest)
+	if err != nil {
+		return s.policyReloadError(ctx, trigger, err)
 	}
 	s.mu.RLock()
 	current := s.snapshot
 	s.mu.RUnlock()
 	if snapshot != "" && snapshot != current {
+		if err := ValidatePolicyCandidate(applyKernelInvariants(policy, invariants), s.scanners); err != nil {
+			return s.policyReloadError(ctx, trigger, fmt.Errorf("%w: %w", errInvalidPolicyCandidate, err))
+		}
+		s.applyTagDerivers(entries, deriverDigest)
 		if err := s.setPolicyWithInvariants(ctx, policy, invariants, snapshot, customBundleCount); err != nil {
 			slog.Error("safety-kernel: setPolicyWithInvariants failed", "err", err, "trigger", trigger)
 			return err
 		}
 		slog.Info("safety-kernel: policy snapshot updated", "snapshot", snapshot, "trigger", trigger)
 	}
-
+	s.lastCandidateRejection = ""
 	return nil
 }
 
@@ -1912,12 +1919,7 @@ func (l *policyLoader) loadFragments(ctx context.Context) (*config.SafetyPolicy,
 		}
 		policy, err := config.ParseSafetyPolicy([]byte(content))
 		if err != nil {
-			slog.Error("skipping malformed policy fragment",
-				"key", key,
-				"error", err,
-			)
-			skippedCount++
-			continue
+			return nil, nil, customBundleCount, fmt.Errorf("%w: bundle %q: %w", errInvalidPolicyCandidate, key, stablePolicyParseError(err))
 		}
 		if key == kernelInvariantsBundleKey {
 			// Hold invariants aside; setPolicyWithBundleCount applies
@@ -2030,6 +2032,10 @@ func combineSnapshots(base, extra string) string {
 }
 
 func (s *server) policyIdentity(base string, policy, invariants *config.SafetyPolicy) (string, error) {
+	return s.policyIdentityWithDerivers(base, policy, invariants, s.tagDeriverDigest)
+}
+
+func (s *server) policyIdentityWithDerivers(base string, policy, invariants *config.SafetyPolicy, deriverDigest string) (string, error) {
 	if policy == nil && invariants == nil {
 		return "", nil
 	}
@@ -2052,7 +2058,7 @@ func (s *server) policyIdentity(base string, policy, invariants *config.SafetyPo
 		Scanners   string          `json:"scanners"`
 		Derivers   string          `json:"derivers"`
 	}{Version: 1, Policy: withoutVersion(policy), Invariants: withoutVersion(invariants),
-		Scanners: s.scannerDigest, Derivers: s.tagDeriverDigest}
+		Scanners: s.scannerDigest, Derivers: deriverDigest}
 	data, err := json.Marshal(value)
 	if err != nil {
 		return "", fmt.Errorf("marshal effective policy: %w", err)
