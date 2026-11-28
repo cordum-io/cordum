@@ -12,6 +12,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Edge agentd: when a hook call stops waiting for an evaluation it shares with identical calls, nothing more is written to its event buffer after it returns (task-e515dc32).
+
 - Job approvals compare the full policy identity, including policy bundles,
   when checking for drift. Pending approvals re-check current policy after
   drift, and approved jobs re-check it at dispatch: a current deny stops the
