@@ -42,6 +42,14 @@ type approvalDepthCounter interface {
 	CountJobsByState(ctx context.Context, state JobState) (int64, error)
 }
 
+type deadlineRevalidator interface {
+	DeadlineUnchanged(ctx context.Context, jobID string, deadlineMicros int64) (bool, error)
+}
+
+type jobIndexSweeper interface {
+	SweepExpiredJobIndexes(ctx context.Context, now time.Time) (int64, error)
+}
+
 type approvalRepairStore interface {
 	InspectApprovalRepair(ctx context.Context, jobID string) (*infraStore.ApprovalRepairSnapshot, error)
 	ApplyApprovalRepair(ctx context.Context, params infraStore.ApprovalRepairApplyParams) (*infraStore.ApprovalRepairResult, error)
@@ -139,6 +147,24 @@ func (r *Reconciler) tick(ctx context.Context) {
 	r.handleTimeouts(ctx, JobStateRunning, now.Add(-runningTimeout), runningTimeout)
 	r.handleDeadlineExpirations(ctx, now)
 	r.handleApprovalRepairs(ctx, now)
+	r.sweepExpiredJobIndexes(ctx, now)
+}
+
+// sweepExpiredJobIndexes removes expired jobs from the job indexes once per
+// scan when the store supports it; a failed sweep is retried next scan.
+func (r *Reconciler) sweepExpiredJobIndexes(ctx context.Context, now time.Time) {
+	sweeper, ok := r.store.(jobIndexSweeper)
+	if !ok {
+		return
+	}
+	removed, err := sweeper.SweepExpiredJobIndexes(ctx, now)
+	if err != nil {
+		slog.Warn("job index sweep failed", "removed", removed, "error", err)
+		return
+	}
+	if removed > 0 {
+		slog.Info("job index sweep removed expired job ids", "removed", removed)
+	}
 }
 
 // UpdateTimeouts replaces dispatch/running timeouts at runtime.
@@ -238,6 +264,10 @@ func (r *Reconciler) handleTimeouts(ctx context.Context, state JobState, cutoff 
 	slog.Error("max iterations reached while processing timeouts", "state", state)
 }
 
+// handleDeadlineExpirations revalidates each swept score immediately before TIMEOUT.
+// Extensions visible at that read are respected; extensions after it can still race
+// with the transition, which removes the deadline index entry. Making the check and
+// transition atomic on Redis Cluster would require a key-layout change.
 func (r *Reconciler) handleDeadlineExpirations(ctx context.Context, now time.Time) {
 	records, err := r.store.ListExpiredDeadlines(ctx, now.Unix(), 200)
 	if err != nil {
@@ -245,6 +275,16 @@ func (r *Reconciler) handleDeadlineExpirations(ctx context.Context, now time.Tim
 		return
 	}
 	for _, rec := range records {
+		if checker, ok := r.store.(deadlineRevalidator); ok {
+			unchanged, err := checker.DeadlineUnchanged(ctx, rec.ID, rec.DeadlineUnix)
+			if err != nil {
+				slog.Error("revalidate deadline", "job_id", rec.ID, "error", err)
+				continue
+			}
+			if !unchanged {
+				continue
+			}
+		}
 		if err := r.store.SetState(ctx, rec.ID, JobStateTimeout); err != nil {
 			slog.Error("mark deadline timeout", "job_id", rec.ID, "error", err)
 		} else {
@@ -319,7 +359,7 @@ func (r *Reconciler) handleApprovalRepairs(ctx context.Context, now time.Time) {
 			classifyOpts := infraStore.ApprovalRepairClassifyOptions{}
 			if currentSnapshot != "" {
 				storedSnap := snapshot.SafetyRecord.PolicySnapshot
-				if storedSnap != "" && snapshotBase(currentSnapshot) != snapshotBase(storedSnap) {
+				if storedSnap != "" && currentSnapshot != storedSnap {
 					classifyOpts.StaleSnapshot = true
 				}
 			}
@@ -368,11 +408,7 @@ func autoApplyApprovalRepair(plan infraStore.ApprovalRepairPlan) bool {
 	}
 }
 
-// snapshotBase returns the base policy hash from a combined snapshot string.
-// Combined snapshots have the form "base|cfg:hash"; this extracts just "base"
-// so that config-overlay changes don't affect approval-binding comparisons.
-// Shared by the reconciler's stale-snapshot detection and the engine's
-// approval fast-path revision check.
+// snapshotBase extracts the base policy hash for audit PolicyVersion fields.
 func snapshotBase(snap string) string {
 	if i := strings.Index(snap, "|"); i >= 0 {
 		return snap[:i]

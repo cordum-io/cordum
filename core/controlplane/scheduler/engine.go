@@ -779,13 +779,9 @@ func (e *Engine) emitHeartbeatDisagreement(jobID, topic string, disagreement Hea
 	})
 }
 
-// emitApprovalRevisionMismatch records a SIEM event when the approval
-// fast-path refuses to short-circuit to SafetyAllow because the
-// approval_snapshot label on the resubmitted JobRequest does not match
-// (base-compared) the PolicySnapshot currently stored on the job's
-// SafetyDecisionRecord. Callers fall through to a full safety re-check;
-// this event gives SIEM operators a tamper/stale-approval signal
-// independent of whether the subsequent re-check allows or denies.
+// emitApprovalRevisionMismatch records a SIEM event when an approval's full
+// policy identity differs from the stored or freshly evaluated identity.
+// The fresh safety decision still governs dispatch.
 func (e *Engine) emitApprovalRevisionMismatch(req *pb.JobRequest, stored, asserted string) {
 	if e == nil || req == nil {
 		return
@@ -1819,6 +1815,7 @@ func (e *Engine) processJob(lockCtx context.Context, req *pb.JobRequest, traceID
 		return nil
 	}
 
+	neededConstraintKinds := requiredWorkerConstraintKinds(record.Constraints)
 	if maxRetries := maxRetriesFromConstraints(record.Constraints); maxRetries > 0 && e.jobStore != nil {
 		ctx, cancel := context.WithTimeout(lockCtx, storeOpTimeout)
 		attempts, err := e.jobStore.GetAttempts(ctx, jobID)
@@ -1907,7 +1904,7 @@ func (e *Engine) processJob(lockCtx context.Context, req *pb.JobRequest, traceID
 			err = fmt.Errorf("%w: no trusted worker authorized for topic %q", ErrNoWorkers, topic)
 			break
 		}
-		subject, err = e.strategy.PickSubject(req, workers, readiness)
+		subject, err = e.strategy.PickSubject(req, workersDeclaringConstraints(workers, neededConstraintKinds), readiness)
 		if err != nil {
 			break
 		}
@@ -1976,6 +1973,9 @@ func (e *Engine) processJob(lockCtx context.Context, req *pb.JobRequest, traceID
 		return nil
 	}
 
+	if denied, err := e.denyMissingDispatchConstraints(lockCtx, req, subject, workers, neededConstraintKinds); denied {
+		return err
+	}
 	if err := e.setJobState(lockCtx, jobID, JobStateScheduled); err != nil {
 		return RetryAfter(err, retryDelayStore)
 	}
@@ -2333,13 +2333,13 @@ var (
 	errApprovalSnapshotMismatch = errors.New("approval_snapshot does not match the stored policy snapshot")
 )
 
-// approvalBinding returns nil when the stored records let req skip the policy
-// check. Labels grant nothing by themselves: the job's approval record must
+// approvalBinding returns nil when the stored records bind req to a human
+// approval. Labels grant nothing by themselves: the job's approval record must
 // hold an approve decision and an approver (only the approve and repair paths
 // write those), the request must hash to the JobHash pinned when approval was
 // requested, and, outside workflow gates, the approval_snapshot the approve
-// path stamped must match the stored PolicySnapshot (base only, ignoring
-// config-overlay churn). ResolveApproval rotates that snapshot to the one the
+// path stamped must match the full stored PolicySnapshot.
+// ResolveApproval rotates that snapshot to the one the
 // human approved under, so a mismatch means the safety record drifted since.
 //
 // The stored safety record need not still say REQUIRE_APPROVAL: the fast path
@@ -2357,7 +2357,7 @@ func approvalBinding(req *pb.JobRequest, prev SafetyDecisionRecord, approval App
 	if !isApprovalGateTopic(strings.TrimSpace(req.GetTopic())) {
 		asserted := strings.TrimSpace(req.GetLabels()["approval_snapshot"])
 		stored := strings.TrimSpace(prev.PolicySnapshot)
-		if asserted == "" || stored == "" || snapshotBase(asserted) != snapshotBase(stored) {
+		if asserted == "" || stored == "" || asserted != stored {
 			return errApprovalSnapshotMismatch
 		}
 	}
@@ -2406,6 +2406,7 @@ func (e *Engine) checkSafetyDecision(ctx context.Context, req *pb.JobRequest, is
 
 	// approval_granted only says a human approval may exist; the stored
 	// records decide whether it does (approvalBinding).
+	var approved *SafetyDecisionRecord
 	if strings.EqualFold(strings.TrimSpace(req.GetLabels()["approval_granted"]), "true") && e.jobStore != nil {
 		prev, approval, err := loadApproval(ctx, e.jobStore, jobID)
 		if err == nil {
@@ -2413,28 +2414,7 @@ func (e *Engine) checkSafetyDecision(ctx context.Context, req *pb.JobRequest, is
 		}
 		switch {
 		case err == nil:
-			record = SafetyDecisionRecord{
-				Decision:       SafetyAllow,
-				Reason:         "approval granted",
-				CheckedAt:      time.Now().UTC().UnixNano() / int64(time.Microsecond),
-				Constraints:    prev.Constraints,
-				PolicySnapshot: prev.PolicySnapshot,
-				RuleID:         prev.RuleID,
-				JobHash:        prev.JobHash,
-
-				DelegationIssuerChain: issuerChain,
-			}
-			// Derive the store-op timeout from the caller's lock-fenced ctx,
-			// NOT e.ctx. If the lock is lost mid-evaluation the fenced ctx is
-			// cancelled and this write must not complete after the takeover
-			// handler has already mutated the job state.
-			writeCtx, cancel := context.WithTimeout(ctx, storeOpTimeout)
-			defer cancel()
-			if err := e.jobStore.SetSafetyDecision(writeCtx, jobID, record); err != nil {
-				return record, err
-			}
-			e.appendDecisionLog(req, record)
-			return record, nil
+			approved = &prev
 		case errors.Is(err, errApprovalSnapshotMismatch):
 			stored := strings.TrimSpace(prev.PolicySnapshot)
 			asserted := strings.TrimSpace(req.GetLabels()["approval_snapshot"])
@@ -2480,6 +2460,16 @@ func (e *Engine) checkSafetyDecision(ctx context.Context, req *pb.JobRequest, is
 	}
 	if record.ApprovalRequired && (record.Decision == SafetyAllow || record.Decision == SafetyAllowWithConstraints) {
 		record.Decision = SafetyRequireApproval
+	}
+	if err == nil && approved != nil && record.Decision == SafetyRequireApproval {
+		if record.PolicySnapshot == approved.PolicySnapshot {
+			record.Decision = SafetyAllow
+			record.Reason = "approval granted"
+			record.ApprovalRequired = false
+			record.JobHash = approved.JobHash
+		} else {
+			e.emitApprovalRevisionMismatch(req, record.PolicySnapshot, approved.PolicySnapshot)
+		}
 	}
 	if record.Decision == SafetyRequireApproval || record.ApprovalRequired {
 		var existingHash string
