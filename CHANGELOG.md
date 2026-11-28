@@ -12,6 +12,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Audit: the NATS audit consumer logs a SIEM export failure and counts it in
+  `cordum_audit_events_dropped_total{reason="export_failed"}`. The bus acks the
+  message, so a failed export is not retried (task-02211eed).
+
 - Safety kernel: under enforce, a legacy raw policy signature sidecar whose value
   is empty or not 64 bytes is refused as malformed (`ErrBundleSignatureMalformed`),
   like the JSON format; it was refused with a generic error (task-b8b18528).
