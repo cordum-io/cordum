@@ -712,6 +712,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- Audit: `cordum_audit_export_backlog` counts events accepted by the buffered
+  SIEM exporter that have not yet been exported or dropped, including queued
+  and in-flight events. Under `AUDIT_TRANSPORT=nats`, the broker backlog is the
+  JetStream consumer's pending count; this gauge does not include it
+  (task-75606d62).
+
 - Retention contract (PR2-08): a deletion-proof map, `TestRetentionProofMapContract`
   checker and Redis `tracescan` helper, plus `TestRetentionBackupWindow` pinning
   the 9-day backup window in `deploy/k8s/production` when jobs run on schedule.
