@@ -12,6 +12,54 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 - Case-insensitive keyword redaction preserves surrounding UTF-8 text and masks
   the full matched keyword.
+- Audit: after HMAC activation, every later event requires a valid signature;
+  missing signatures make verification `compromised`. Verification without the
+  key reports `partial`, which approval action gates treat as `compromised`.
+  Verification responses include `hmac_activated_seq`, `unauthenticated_events`
+  and `integrity` (`authenticated` or `hash_chain_only`), with `hmac_missing` and
+  `hmac_unverified` gap types. Existing chains activate at their first signed
+  append after upgrading; earlier events are reported as unauthenticated history.
+  Once `CORDUM_AUDIT_HMAC_KEY` is set, keep it configured on every audit writer:
+  subsequent unsigned events are reported as compromised. Dashboard rendering
+  of the new fields follows in M1-R11B (M1-R11, task-a9b23672).
+- Scheduler: the deadline sweep re-checks the job's live deadline immediately
+  before marking it TIMEOUT, so an extension visible at that check is not
+  timed out from a stale sweep result (task-e2133924).
+
+- MCP: approval records from the registry approval gate
+  (`GET /api/v1/mcp/approvals` and the dashboard approval card) now store and
+  show tool-call arguments in redacted form, the same form the `mcp.tool.pre`
+  event shows. `args_hash` still binds the exact original arguments. Records
+  written before the upgrade are not rewritten. No configuration needs review
+  (task-2cdf90ac).
+
+- Safety Kernel: policy snapshots cover the effective merged rules, defaults,
+  invariants, bundle precedence, output scanner configuration and tag derivers.
+  Bundle comments and installation timestamp edits that preserve merge order
+  no longer change the identity. On upgrade, every active snapshot changes once;
+  file-only deployments gain a `|cfg:` suffix. Request pending Edge approvals
+  bound to the old snapshot again. Where no policy file is configured, pending
+  job approvals are re-checked against current policy when approved. Keep
+  `OUTPUT_SCANNERS_PATH` content identical across kernel replicas (task-e8c671bc).
+
+- Scheduler (CAP-PRODUCTION profile): a bus message whose earlier delivery did
+  not finish, because its handler asked for a retry or the scheduler stopped
+  during the run, is processed again on redelivery instead of being
+  acknowledged as a duplicate. Only a message whose processing ended is
+  acknowledged as a duplicate. A delivery that arrives while another delivery
+  of the same message is still running is retried later instead of running
+  alongside it. A handler error that is not retried now ends the message with
+  a recorded failed outcome and a warning log. Operators should review
+  `NATS_JS_ACK_WAIT` (default 10 minutes): a run that stopped is picked up
+  again only if JetStream redelivers it before the signed packet expires (at
+  most 5 minutes), so set it below that but above the longest handler run,
+  because a delivery still running when it ends can be taken over by the
+  redelivery (task-0a94d0cb).
+
+- Schemas: ids containing `{` or `}` are rejected with HTTP 400. Documents
+  stored earlier under such ids remain in Redis until an operator removes
+  them directly. The schema index is written outside the owner-checked step
+  so ordinary ids work on Redis Cluster (task-a5e549d0).
 - Policy configuration: numeric confidence values must be finite. Invalid
   configurations return a validation error.
 - MCP: JSON-RPC errors no longer expose execution ids. Errors caused by
@@ -178,6 +226,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   those kinds. An approved action whose consumed ALLOW still carries such a kind blocks
   the same way. The hook applies none of the five kinds (budgets, sandbox, toolchain,
   diff, redaction level) yet (task-aa7ceb05).
+- MCP: a tool call whose policy decision carries a constraint kind the MCP tool-call
+  path cannot apply is refused before the tool runs. The client gets JSON-RPC `-32098`
+  (`not authorized`) with `error.data.sub_reason` `unenforceable_constraints` and
+  `error.data.constraint_kinds` naming the kinds, and the Edge event records a blocked
+  deny that keeps the constraint map. This covers ALLOW, ALLOW_WITH_CONSTRAINTS and
+  REQUIRE_HUMAN decisions; an empty constraint map still runs the tool. The MCP path
+  applies none of the five kinds (budgets, sandbox, toolchain, diff, redaction level)
+  yet. The built-in action-gate pipeline emits no constraints, so only a deployment
+  whose own `mcp.PolicyDispatcher` returns constraints sees these refusals; review such
+  a dispatcher before upgrading (task-bcd5a28a).
 - Edge sessions: the session create, get, list, end and export responses, and the
   session started and ended audit events, carry a server-derived `assurance_state`
   (compatibility, hook-mediated, unsupported or stale). Get, list and export derive it
@@ -222,6 +280,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - MCP docs: `docs/mcp/approval_hold.md` and `docs/mcp-server.md` now state that a policy-gated `tools/call` with a blank agent ID answers `-32098` `no_identity` before any approval access, and that missing tenant, session or execution metadata answers `-32097` `missing_mcp_metadata` for plain and ref-bearing calls (task-850c7a0e).
 
 ### Breaking changes
+
+- Policy decisions: a request rejected by a kernel invariant, policy deny rule,
+  tenant MCP deny, effective-config deny or input-rule deny is denied even when
+  an action gate or a rule asks for human approval. A matching non-velocity deny
+  rule outranks an earlier `require_approval` rule, and input rules also run when
+  a rule asks for approval. A `DENY` carries neither `approval_required` nor an
+  approval reference. Decision-cache entries from earlier versions are not reused.
+  Before upgrading, review policies where a `require_approval` rule precedes a
+  deny rule matching the same requests: those requests are denied instead of
+  waiting for approval (task-3eb30660).
+
+- Scheduler: a job's policy constraints require exact `enforces.<kind>` entries in
+  the receiving worker's heartbeat capabilities, except the scheduler-handled
+  `budgets.max_runtime_ms`, `budgets.max_retries` and `budgets.max_concurrent_jobs`.
+  For example, declare `enforces.sandbox.isolated` through the Go SDK's
+  `runtime.Config.Capabilities`. A selected target missing a declaration causes
+  the job to end `DENIED`, with DLQ reason code `constraint_unenforced` and a reason
+  naming the worker and uncovered kinds, rather than dispatching with constraints
+  only passed in `CORDUM_POLICY_CONSTRAINTS`. Cordum does not verify a worker's
+  declaration. Before upgrading, review policies returning sandbox, toolchain,
+  diff, `redaction_level` or `budgets.max_artifact_bytes` constraints, and declare
+  only kinds the worker actually applies (task-c5611f8b).
 
 - Context engine memory is stored per tenant. `BuildWindowRequest` has a new
   `tenant_id` field. `BuildWindow` and `UpdateMemory` use stored memory only
@@ -633,6 +713,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   instead of TanStack, without changing table behavior (task-fc8b600a).
 
 ### Added
+
+- Audit: `cordum_audit_export_backlog` counts events accepted by the buffered
+  SIEM exporter that have not yet been exported or dropped, including queued
+  and in-flight events. Under `AUDIT_TRANSPORT=nats`, the broker backlog is the
+  JetStream consumer's pending count; this gauge does not include it
+  (task-75606d62).
 
 - Retention contract (PR2-08): a deletion-proof map, `TestRetentionProofMapContract`
   checker and Redis `tracescan` helper, plus `TestRetentionBackupWindow` pinning
