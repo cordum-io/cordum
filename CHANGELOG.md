@@ -10,6 +10,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Safety Kernel: output scanner loading applies deterministic name precedence,
+  and policy snapshots identify the installed scanner definitions. Review
+  `OUTPUT_SCANNERS_PATH` to keep one definition per normalized scanner name and
+  identical configuration across replicas (task-e8c671bc).
+
 - Audit: after HMAC activation, every later event requires a valid signature;
   missing signatures make verification `compromised`. Verification without the
   key reports `partial`, which approval action gates treat as `compromised`.
