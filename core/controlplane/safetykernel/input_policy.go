@@ -14,6 +14,7 @@ type compiledInputRule struct {
 	tier         string
 	selector     config.PolicySelector
 	decision     string // "deny", "require_approval"
+	reviewable   bool
 	reason       string
 	severity     string
 	tenants      []string
@@ -114,6 +115,7 @@ func compileInputRules(policy *config.SafetyPolicy, registry map[string]OutputSc
 			tier:         tier,
 			selector:     selector,
 			decision:     decision,
+			reviewable:   rule.Reviewable,
 			reason:       strings.TrimSpace(rule.Reason),
 			severity:     normalizeSeverity(rule.Severity),
 			tenants:      normalizeList(rule.Match.Tenants),
@@ -384,8 +386,8 @@ func severityRank(s string) int {
 // shouldDowngradeDenyToRequireHuman implements the REQUIRE_HUMAN threshold
 // per architect amendment comment-79a9e609 on task-96f931fe.
 //
-// Returns true (= downgrade to REQUIRE_HUMAN) when the matched input rule's
-// "deny" verdict is "truly ambiguous" per DoD #4. Three independent
+// Returns true (= downgrade to REQUIRE_HUMAN) only for a reviewable input
+// rule whose "deny" verdict meets a threshold. Three independent
 // conditions trigger downgrade (logical OR):
 //
 //  1. Prompt-only: request carries no ActionDescriptor (act == nil) AND the
@@ -409,6 +411,9 @@ func shouldDowngradeDenyToRequireHuman(
 	action *config.ActionDescriptor,
 	threshold config.RequireHumanThreshold,
 ) bool {
+	if !rule.reviewable {
+		return false
+	}
 	if threshold.DowngradeWhenPromptOnly && action == nil {
 		return true
 	}

@@ -40,27 +40,10 @@ type InputPolicyConfig struct {
 	MaxScanBytes int    `yaml:"max_scan_bytes,omitempty"` // default 2 MiB
 }
 
-// RequireHumanThreshold defines when a matched input-rule whose authored
-// decision is "deny" should be downgraded to REQUIRE_HUMAN instead. The
-// safety kernel reads the threshold from the policy snapshot and consults
-// it inside the input-rule dispatch loop.
-//
-// Per architect amendment comment-79a9e609 (task-96f931fe): an input rule
-// whose finding falls below either floor — OR a prompt-only request that
-// lacks an ActionDescriptor — is "truly ambiguous" and resolves to a
-// human approval rather than a hard deny. DoD #4 ("FP examples allowed
-// or require-human only when truly ambiguous") authorizes this routing.
-//
-// The threshold is intentionally a 2-output dial: rules below the floor
-// route to REQUIRE_HUMAN, rules at-or-above stay DENY. No third "ALLOW"
-// branch — adding one would require a session-metadata educational-context
-// carrier that does not exist (carved out by amendment §(1)).
-//
-// Zero values fall back to the strictest interpretation: empty
-// MinSeverityForDeny means any severity floor is acceptable for DENY;
-// zero MinConfidenceForDeny means any confidence is acceptable. This
-// preserves the legacy DENY-everything behavior when an operator has
-// not opted in.
+// RequireHumanThreshold defines when an input deny rule marked Reviewable
+// routes a match to REQUIRE_HUMAN instead of DENY. The severity and confidence
+// floors and prompt-only option apply only to reviewable rules; unmarked
+// rules stay DENY. Zero values disable each downgrade condition.
 type RequireHumanThreshold struct {
 	// MinSeverityForDeny is the minimum finding severity that a "deny"
 	// rule must produce to remain DENY. Severities below this floor
@@ -80,15 +63,16 @@ type RequireHumanThreshold struct {
 // InputPolicyRule defines policy checks on job input content.
 // Mirrors OutputPolicyRule — same scanner/pattern infrastructure applied pre-execution.
 type InputPolicyRule struct {
-	ID       string           `yaml:"id"`
-	Tier     string           `yaml:"tier,omitempty" json:"tier,omitempty"`
-	Selector PolicySelector   `yaml:"selector,omitempty" json:"selector,omitempty"`
-	Enabled  *bool            `yaml:"enabled,omitempty"`
-	Severity string           `yaml:"severity"` // low|medium|high|critical
-	Desc     string           `yaml:"description"`
-	Match    InputPolicyMatch `yaml:"match"`
-	Decision string           `yaml:"decision"` // deny|require_approval
-	Reason   string           `yaml:"reason"`
+	ID         string           `yaml:"id"`
+	Tier       string           `yaml:"tier,omitempty" json:"tier,omitempty"`
+	Selector   PolicySelector   `yaml:"selector,omitempty" json:"selector,omitempty"`
+	Enabled    *bool            `yaml:"enabled,omitempty"`
+	Severity   string           `yaml:"severity"` // low|medium|high|critical
+	Desc       string           `yaml:"description"`
+	Match      InputPolicyMatch `yaml:"match"`
+	Decision   string           `yaml:"decision"` // deny|require_approval
+	Reviewable bool             `yaml:"reviewable,omitempty" json:"reviewable,omitempty"`
+	Reason     string           `yaml:"reason"`
 }
 
 // InputPolicyMatch captures matching criteria for input content checks.

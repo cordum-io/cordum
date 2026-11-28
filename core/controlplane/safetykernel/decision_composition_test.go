@@ -212,7 +212,7 @@ func TestCompositionInputApprovalPrecedence(t *testing.T) {
 				policy:                &config.SafetyPolicy{Rules: []config.PolicyRule{{ID: "base", Decision: tc.base}}},
 				requireHumanThreshold: config.RequireHumanThreshold{MinSeverityForDeny: "high"},
 				inputRules: []compiledInputRule{
-					{id: "first", decision: tc.first, severity: "low"},
+					{id: "first", decision: tc.first, severity: "low", reviewable: true},
 					{id: "last", decision: tc.last, severity: "critical"},
 				},
 			}
