@@ -1,6 +1,7 @@
 package agentd
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -125,6 +126,7 @@ func (c *SafeAllowCache) Put(req SafeAllowCacheRequest, resp EvaluateResponse) b
 func (c *SafeAllowCache) evictOverflowLocked() {
 	for len(c.records) > c.maxEntries && len(c.order) > 0 {
 		victim := c.order[0]
+		c.order[0] = ""
 		c.order = c.order[1:]
 		delete(c.records, victim)
 	}
@@ -133,7 +135,7 @@ func (c *SafeAllowCache) evictOverflowLocked() {
 func (c *SafeAllowCache) removeOrderKeyLocked(key string) {
 	for i, existing := range c.order {
 		if existing == key {
-			c.order = append(c.order[:i], c.order[i+1:]...)
+			c.order = slices.Delete(c.order, i, i+1)
 			return
 		}
 	}
