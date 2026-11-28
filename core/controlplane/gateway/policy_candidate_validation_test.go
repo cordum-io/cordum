@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/cordum/cordum/core/controlplane/gateway/packs"
@@ -70,8 +71,9 @@ func TestPolicyCandidateWriteValidation(t *testing.T) {
 			invalid       bool
 		}{
 			{"invalid-pattern", candidateOutputContent("["), true},
+			{"unsafe-pattern", candidateOutputContent("(a+)+"), true},
 			{"valid-pattern", candidateOutputContent("release-[0-9]+"), false},
-			{"unknown-references", "output_rules:\n  - id: candidate-output\n    decision: quarantine\n    match:\n      scanners: [missing-scanner]\n      detectors: [missing-detector]\n", false},
+			{"unknown-references", "output_rules:\n  - id: candidate-output\n    decision: quarantine\n    match:\n      scanners: [missing-scanner]\n      detectors: [missing-detector]\ninput_rules:\n  - id: candidate-input\n    decision: deny\n    match:\n      scanners: [missing-input-scanner]\n      detectors: [missing-input-detector]\n", false},
 		} {
 			t.Run(path+"/"+tc.name, func(t *testing.T) {
 				clearTestSigningEnv(t)
@@ -143,20 +145,31 @@ func TestPolicyCandidatePublishValidatesEnabledSet(t *testing.T) {
 }
 
 func TestPolicyCandidateDraftValidation(t *testing.T) {
-	clearTestSigningEnv(t)
-	t.Setenv(policysign.EnvStrictMode, "off")
-	s, _, _ := newTestGateway(t)
-	require.Equal(t, http.StatusOK, putSignedBundle(t, s, "secops/existing", policyContent).Code)
-	before := snapshotPackKeyspace(t, s)
-	body, err := json.Marshal(policybundles.PolicyBundleUpsertRequest{Content: candidateOutputContent("["), Enabled: new(false)})
-	require.NoError(t, err)
-	// The existing request helper supplies the auth headers; the path value
-	// is installed by the router in production.
-	rec := packMatrixRequest(func(w http.ResponseWriter, r *http.Request) {
-		r.SetPathValue("id", "secops/draft")
-		s.handlePutPolicyBundle(w, r)
-	}, http.MethodPut, "/api/v1/policy/bundles/secops/draft", body)
-	candidateRequireRefusal(t, s, before, rec, "secops/draft", "candidate-output")
+	for _, path := range []string{"bundle", "global"} {
+		t.Run(path, func(t *testing.T) {
+			clearTestSigningEnv(t)
+			t.Setenv(policysign.EnvStrictMode, "off")
+			s, _, _ := newTestGateway(t)
+			require.Equal(t, http.StatusOK, putSignedBundle(t, s, "secops/existing", policyContent).Code)
+			before := snapshotPackKeyspace(t, s)
+			content, id := candidateOutputContent("["), "secops/draft"
+			var rec *httptest.ResponseRecorder
+			if path == "bundle" {
+				body, err := json.Marshal(policybundles.PolicyBundleUpsertRequest{Content: content, Enabled: new(false)})
+				require.NoError(t, err)
+				rec = packMatrixRequest(func(w http.ResponseWriter, r *http.Request) {
+					r.SetPathValue("id", id)
+					s.handlePutPolicyBundle(w, r)
+				}, http.MethodPut, "/api/v1/policy/bundles/"+id, body)
+			} else {
+				id = globalBundleKeyOutput
+				rec = putPolicyGlobal(t, s, globalPolicyPutRequest{Sections: map[string]globalPolicyPutRequestSection{
+					globalSectionOutputRules: {Content: content, Enabled: new(false)},
+				}})
+			}
+			candidateRequireRefusal(t, s, before, rec, id, "candidate-output")
+		})
+	}
 }
 
 func TestPolicyCandidateValidationAggregatesStableErrors(t *testing.T) {
@@ -187,6 +200,11 @@ func TestPolicyCandidateValidationAggregatesStableErrors(t *testing.T) {
 			for range 12 {
 				rec := drive()
 				candidateRequireRefusal(t, s, before, rec, ids[0], ids[1], "candidate-input", "candidate-output")
+				var body struct{ Error string }
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+				require.Less(t, strings.Index(body.Error, ids[0]), strings.Index(body.Error, ids[1]))
+				require.Equal(t, 2, strings.Count(body.Error, "input rule"))
+				require.Equal(t, 2, strings.Count(body.Error, "output rule"))
 				if previous != "" {
 					require.Equal(t, previous, rec.Body.String(), "diagnostics must not depend on map iteration")
 				}
