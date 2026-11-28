@@ -42,6 +42,10 @@ type approvalDepthCounter interface {
 	CountJobsByState(ctx context.Context, state JobState) (int64, error)
 }
 
+type deadlineRevalidator interface {
+	DeadlineUnchanged(ctx context.Context, jobID string, deadlineMicros int64) (bool, error)
+}
+
 type approvalRepairStore interface {
 	InspectApprovalRepair(ctx context.Context, jobID string) (*infraStore.ApprovalRepairSnapshot, error)
 	ApplyApprovalRepair(ctx context.Context, params infraStore.ApprovalRepairApplyParams) (*infraStore.ApprovalRepairResult, error)
@@ -238,6 +242,10 @@ func (r *Reconciler) handleTimeouts(ctx context.Context, state JobState, cutoff 
 	slog.Error("max iterations reached while processing timeouts", "state", state)
 }
 
+// handleDeadlineExpirations revalidates each swept score immediately before TIMEOUT.
+// Extensions visible at that read are respected; extensions after it can still race
+// with the transition, which removes the deadline index entry. Making the check and
+// transition atomic on Redis Cluster would require a key-layout change.
 func (r *Reconciler) handleDeadlineExpirations(ctx context.Context, now time.Time) {
 	records, err := r.store.ListExpiredDeadlines(ctx, now.Unix(), 200)
 	if err != nil {
@@ -245,6 +253,16 @@ func (r *Reconciler) handleDeadlineExpirations(ctx context.Context, now time.Tim
 		return
 	}
 	for _, rec := range records {
+		if checker, ok := r.store.(deadlineRevalidator); ok {
+			unchanged, err := checker.DeadlineUnchanged(ctx, rec.ID, rec.DeadlineUnix)
+			if err != nil {
+				slog.Error("revalidate deadline", "job_id", rec.ID, "error", err)
+				continue
+			}
+			if !unchanged {
+				continue
+			}
+		}
 		if err := r.store.SetState(ctx, rec.ID, JobStateTimeout); err != nil {
 			slog.Error("mark deadline timeout", "job_id", rec.ID, "error", err)
 		} else {
