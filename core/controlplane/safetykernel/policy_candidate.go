@@ -1,14 +1,29 @@
 package safetykernel
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
 	"strings"
+	"time"
 
+	"github.com/cordum/cordum/core/audit"
 	"github.com/cordum/cordum/core/infra/config"
+	"github.com/prometheus/client_golang/prometheus"
 )
+
+var errInvalidPolicyCandidate = errors.New("invalid policy candidate")
+
+var policyCandidateRejectedTotal = prometheus.NewCounter(prometheus.CounterOpts{
+	Name: "cordum_safety_policy_candidate_rejected_total",
+	Help: "Total distinct policy candidate rejections since the last successful reload",
+})
+
+func init() {
+	prometheus.MustRegister(policyCandidateRejectedTotal)
+}
 
 // ValidatePolicyCandidate checks the complete input and output policy candidate.
 // A nil scanner registry skips only scanner and detector reference validation.
@@ -52,4 +67,27 @@ func validateRuleScanners(kind, id string, names []string, scanners map[string]O
 		problems = append(problems, fmt.Errorf("%s rule %q: unknown scanner or detector %q", kind, id, name))
 	}
 	return errors.Join(problems...)
+}
+
+func (s *server) policyReloadError(ctx context.Context, trigger string, err error) error {
+	if ctx.Err() != nil {
+		return err
+	}
+	slog.Error("safety-kernel: policy reload failed", "err", err, "trigger", trigger)
+	if !errors.Is(err, errInvalidPolicyCandidate) || err.Error() == s.lastCandidateRejection {
+		return err
+	}
+	s.lastCandidateRejection = err.Error()
+	policyCandidateRejectedTotal.Inc()
+	if s.policyAuditSender != nil {
+		s.mu.RLock()
+		snapshot := s.snapshot
+		s.mu.RUnlock()
+		s.policyAuditSender.Send(audit.SIEMEvent{
+			Timestamp: time.Now().UTC(), EventType: audit.EventPolicyChange,
+			Severity: "warning", Action: "policy.reload", Decision: "rejected",
+			PolicyVersion: snapshot, Reason: err.Error(),
+		})
+	}
+	return err
 }

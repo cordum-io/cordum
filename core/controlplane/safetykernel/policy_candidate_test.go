@@ -1,10 +1,14 @@
 package safetykernel
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	"github.com/cordum/cordum/core/audit"
 	"github.com/cordum/cordum/core/infra/config"
+	pb "github.com/cordum/cordum/core/protocol/pb/v1"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -47,6 +51,94 @@ func TestValidatePolicyCandidate(t *testing.T) {
 	}
 }
 
+func TestPolicyCandidateReloadRejectsWithoutSideEffects(t *testing.T) {
+	for _, tc := range []struct{ name, content, want string }{
+		{"pattern", candidateGuard("["), "candidate-guard"},
+		{"malformed", "default_decision: maybe\n", "candidate/guard"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkCandidateReloadRejection(t, tc.content, tc.want) })
+	}
+}
+
+func checkCandidateReloadRejection(t *testing.T, invalid, want string) {
+	t.Helper()
+	pseEnv(t, false)
+	h := newPSEStore(t)
+	h.srv.tagDeriverRegistry = NewTagDeriverRegistry()
+	sender := &capturingSender{}
+	h.srv.policyAuditSender = sender
+	identityTopics(t, h, "initial-tag")
+	good := map[string]any{"candidate/stable": candidateStable, "candidate/guard": candidateGuard(`release-marker-[0-9]+`)}
+	h.publish(t, good)
+	require.NoError(t, h.reload())
+	require.Equal(t, pb.DecisionType_DECISION_TYPE_DENY, candidateProbe(t, h))
+	before, digest, version := h.identity(t), h.srv.tagDeriverDigest, h.srv.policyVersion.Load()
+	count := testutil.ToFloat64(policyCandidateRejectedTotal)
+	identityTopics(t, h, "changed-tag")
+	bad := map[string]any{"candidate/stable": candidateStable, "candidate/guard": invalid}
+	h.publish(t, bad)
+	for range 2 {
+		err := h.reload()
+		require.ErrorIs(t, err, errInvalidPolicyCandidate)
+		require.ErrorContains(t, err, want)
+		require.Equal(t, before, h.identity(t))
+		require.Equal(t, digest, h.srv.tagDeriverDigest)
+		require.Equal(t, version, h.srv.policyVersion.Load())
+		require.Equal(t, pb.DecisionType_DECISION_TYPE_DENY, candidateProbe(t, h))
+		tags, ok := h.srv.tagDeriverRegistry.Derive("job.identity", map[string]string{"mcp.tool": "probe"}, nil)
+		require.True(t, ok)
+		require.Equal(t, []string{"cinitial-tag"}, tags)
+	}
+	require.Equal(t, count+1, testutil.ToFloat64(policyCandidateRejectedTotal))
+	events := sender.snapshot()
+	require.Len(t, events, 1)
+	require.Equal(t, audit.EventPolicyChange, events[0].EventType)
+	require.Equal(t, "rejected", events[0].Decision)
+	require.Equal(t, before.snapshot, events[0].PolicyVersion)
+	require.Contains(t, events[0].Reason, want)
+	checkCandidateRecovery(t, h, good, bad, sender, count)
+}
+
+func checkCandidateRecovery(t *testing.T, h *pseStore, good, bad map[string]any, sender *capturingSender, count float64) {
+	t.Helper()
+	// Returning to the unchanged active candidate clears rejection deduplication.
+	identityTopics(t, h, "initial-tag")
+	h.publish(t, good)
+	require.NoError(t, h.reload())
+	h.publish(t, bad)
+	require.ErrorIs(t, h.reload(), errInvalidPolicyCandidate)
+	require.Equal(t, count+2, testutil.ToFloat64(policyCandidateRejectedTotal))
+	require.Len(t, sender.snapshot(), 2)
+	// A valid changed candidate applies the new derivers and identity together.
+	identityTopics(t, h, "accepted-tag")
+	h.publish(t, good)
+	before := h.identity(t)
+	require.NoError(t, h.reload())
+	require.NotEqual(t, before.snapshot, h.identity(t).snapshot)
+	tags, ok := h.srv.tagDeriverRegistry.Derive("job.identity", map[string]string{"mcp.tool": "probe"}, nil)
+	require.True(t, ok)
+	require.Equal(t, []string{"caccepted-tag"}, tags)
+}
+
+func TestPolicyCandidateLoadFailureDoesNotCountAsRejection(t *testing.T) {
+	pseEnv(t, false)
+	h := newPSEStore(t)
+	sender := &capturingSender{}
+	h.srv.policyAuditSender = sender
+	h.publish(t, map[string]any{"policy": candidateStable})
+	require.NoError(t, h.reload())
+	before := h.identity(t)
+	count := testutil.ToFloat64(policyCandidateRejectedTotal)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := h.srv.reloadPolicy(ctx, h.loader, "poll")
+	require.Error(t, err)
+	require.NotErrorIs(t, err, errInvalidPolicyCandidate)
+	require.Equal(t, before, h.identity(t))
+	require.Equal(t, count, testutil.ToFloat64(policyCandidateRejectedTotal))
+	require.Empty(t, sender.snapshot())
+}
+
 func candidateRule(kind, decision string, patterns, scanners, detectors []string, scope *config.ScopeConfig) *config.SafetyPolicy {
 	if kind == "input" {
 		return &config.SafetyPolicy{InputRules: []config.InputPolicyRule{{
@@ -80,7 +172,9 @@ func TestValidatePolicyCandidateValidAndSkippedRules(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			policy := candidateRule(kind, " DENY ", []string{" ", "marker-[0-9]+"}, []string{"secret_leak"}, []string{"code_injection"}, nil)
 			require.NoError(t, ValidatePolicyCandidate(policy, defaultOutputScanners()))
+			count := testutil.ToFloat64(scannerUnknownTotal)
 			require.NoError(t, ValidatePolicyCandidate(policy, nil))
+			require.Equal(t, count, testutil.ToFloat64(scannerUnknownTotal), "nil registry must skip reference diagnostics")
 			policy = candidateRule(kind, "deny", []string{" "}, nil, nil, nil)
 			require.NoError(t, ValidatePolicyCandidate(policy, defaultOutputScanners()))
 			policy = candidateRule(kind, "typo", []string{"["}, []string{"missing"}, nil, &config.ScopeConfig{})

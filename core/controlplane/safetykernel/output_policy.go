@@ -599,6 +599,9 @@ func toProtoOutputFindings(findings []outputFinding) []*pb.OutputFinding {
 
 func compileOutputRules(policy *config.SafetyPolicy, registry map[string]OutputScanner) []compiledOutputRule {
 	rules, _ := compileOutputRulesChecked(policy, registry)
+	for _, rule := range rules {
+		warnUnknownScanners(rule.id, rule.scanners, registry)
+	}
 	return rules
 }
 
@@ -631,7 +634,6 @@ func compileOutputRulesChecked(policy *config.SafetyPolicy, registry map[string]
 			continue
 		}
 
-		warnUnknownScanners(strings.TrimSpace(rule.ID), scanners, registry)
 		out = append(out, compiledOutputRule{
 			id:             strings.TrimSpace(rule.ID),
 			decision:       decision,

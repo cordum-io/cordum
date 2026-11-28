@@ -44,6 +44,9 @@ type inputEvaluateRequest struct {
 // compileInputRules mirrors compileOutputRules for input-side content scanning.
 func compileInputRules(policy *config.SafetyPolicy, registry map[string]OutputScanner) []compiledInputRule {
 	rules, _ := compileInputRulesChecked(policy, registry)
+	for _, rule := range rules {
+		warnUnknownScanners(rule.id, rule.scanners, registry)
+	}
 	return rules
 }
 
@@ -89,7 +92,6 @@ func compileInputRulesChecked(policy *config.SafetyPolicy, registry map[string]O
 		if !validDecision || scopeErr != nil || (len(rule.Match.ContentPatterns) > 0 && len(patterns) == 0) {
 			continue
 		}
-		warnUnknownScanners(strings.TrimSpace(rule.ID), scannerList, registry)
 		ruleTier := rule.Tier
 		if strings.TrimSpace(ruleTier) == "" {
 			ruleTier = policy.Tier
