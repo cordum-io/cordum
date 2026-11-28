@@ -1919,7 +1919,7 @@ func (l *policyLoader) loadFragments(ctx context.Context) (*config.SafetyPolicy,
 		}
 		policy, err := config.ParseSafetyPolicy([]byte(content))
 		if err != nil {
-			return nil, nil, customBundleCount, fmt.Errorf("%w: bundle %q: %w", errInvalidPolicyCandidate, key, err)
+			return nil, nil, customBundleCount, fmt.Errorf("%w: bundle %q: %w", errInvalidPolicyCandidate, key, stablePolicyParseError(err))
 		}
 		if key == kernelInvariantsBundleKey {
 			// Hold invariants aside; setPolicyWithBundleCount applies

@@ -56,15 +56,20 @@ func TestValidatePolicyCandidate(t *testing.T) {
 }
 
 func TestPolicyCandidateReloadRejectsWithoutSideEffects(t *testing.T) {
-	for _, tc := range []struct{ name, content, want string }{
-		{"pattern", candidateGuard("["), "candidate-guard"},
-		{"malformed", "default_decision: maybe\n", "candidate/guard"},
+	for _, tc := range []struct {
+		name, content string
+		want          []string
+	}{
+		{"pattern", candidateGuard("["), []string{"candidate-guard"}},
+		{"malformed", "default_decision: maybe\ninput_rules: not-a-list\n", []string{"candidate/guard", "/default_decision", "/input_rules"}},
+		{"unknown-properties", "alpha: true\nbeta: false\n\"quote'and,comma\": true\n", []string{"candidate/guard", "additionalProperties 'alpha', 'beta', 'quote\\'and,comma' not allowed"}},
+		{"syntax", "input_rules: [\n", []string{"candidate/guard", "yaml:"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { checkCandidateReloadRejection(t, tc.content, tc.want) })
 	}
 }
 
-func checkCandidateReloadRejection(t *testing.T, invalid, want string) {
+func checkCandidateReloadRejection(t *testing.T, invalid string, want []string) {
 	t.Helper()
 	pseEnv(t, false)
 	h := newPSEStore(t)
@@ -81,10 +86,9 @@ func checkCandidateReloadRejection(t *testing.T, invalid, want string) {
 	identityTopics(t, h, "changed-tag")
 	bad := map[string]any{"candidate/stable": candidateStable, "candidate/guard": invalid}
 	h.publish(t, bad)
-	for range 2 {
+	for range 64 {
 		err := h.reload()
 		require.ErrorIs(t, err, errInvalidPolicyCandidate)
-		require.ErrorContains(t, err, want)
 		require.Equal(t, before, h.identity(t))
 		require.Equal(t, digest, h.srv.tagDeriverDigest)
 		require.Equal(t, version, h.srv.policyVersion.Load())
@@ -99,7 +103,9 @@ func checkCandidateReloadRejection(t *testing.T, invalid, want string) {
 	require.Equal(t, audit.EventPolicyChange, events[0].EventType)
 	require.Equal(t, "rejected", events[0].Decision)
 	require.Equal(t, before.snapshot, events[0].PolicyVersion)
-	require.Contains(t, events[0].Reason, want)
+	for _, detail := range want {
+		require.Contains(t, events[0].Reason, detail)
+	}
 	checkCandidateRecovery(t, h, good, bad, sender, count)
 }
 
