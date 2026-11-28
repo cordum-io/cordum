@@ -12,6 +12,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Edge agentd: when a hook call stops waiting for an evaluation it shares with identical calls, nothing more is written to its event buffer after it returns (task-e515dc32).
+
 - Job approvals compare the full policy identity, including policy bundles,
   when checking for drift. Pending approvals re-check current policy after
   drift, and approved jobs re-check it at dispatch: a current deny stops the
@@ -326,6 +328,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - OpenAPI: `PUT /api/v1/policy/output/rules/{id}` (`upsertOutputRule`) now describes what the gateway does. It enables or disables an existing output rule, takes a body with only `enabled`, and returns the rule id, `enabled`, `bundle_id` and `updated_at`. The spec lists its `403` and `404` responses, its `409` (`POLICY_SIGNING_REQUIRED` when, under enforce, the stored bundle holding the rule does not verify; `POLICY_VERSION_CONFLICT` when the policy changed during the write) and its `503` (`POLICY_SIGNING_REQUIRED` when, under enforce, no trusted policy signing key resolves). The regenerated dashboard, TypeScript and Python clients type the body and result as `OutputRuleToggleRequest` and `OutputRuleToggleResult` (task-8823f912).
 
 ### Breaking changes
+
+- Policy publish, bundle PUT and global policy PUT now reject candidates with
+  invalid input/output decisions, unsafe or uncompilable patterns, or invalid
+  input scopes using the Safety Kernel's validator. A refusal returns HTTP 400
+  naming the failing bundles and rules without storing the policy or its audit.
+  Scanner and detector references remain kernel reload-time checks. Before
+  upgrading, review authoring clients and stored bundles: bundle PUT now also
+  refuses invalid draft content, even with `enabled: false` (task-596ef1bd).
 
 - Input policy: `require_human` thresholds (`min_severity_for_deny`,
   `min_confidence_for_deny` and `downgrade_when_prompt_only`) apply only to input
