@@ -235,6 +235,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Breaking changes
 
+- Policy decisions: a request rejected by a kernel invariant, policy deny rule,
+  tenant MCP deny, effective-config deny or input-rule deny is denied even when
+  an action gate or a rule asks for human approval. A matching non-velocity deny
+  rule outranks an earlier `require_approval` rule, and input rules also run when
+  a rule asks for approval. A `DENY` carries neither `approval_required` nor an
+  approval reference. Decision-cache entries from earlier versions are not reused.
+  Before upgrading, review policies where a `require_approval` rule precedes a
+  deny rule matching the same requests: those requests are denied instead of
+  waiting for approval (task-3eb30660).
+
 - Scheduler: a job's policy constraints require exact `enforces.<kind>` entries in
   the receiving worker's heartbeat capabilities, except the scheduler-handled
   `budgets.max_runtime_ms`, `budgets.max_retries` and `budgets.max_concurrent_jobs`.
