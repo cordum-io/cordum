@@ -10,6 +10,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- MCP: approval records from the registry approval gate
+  (`GET /api/v1/mcp/approvals` and the dashboard approval card) now store and
+  show tool-call arguments in redacted form, the same form the `mcp.tool.pre`
+  event shows. `args_hash` still binds the exact original arguments. Records
+  written before the upgrade are not rewritten. No configuration needs review
+  (task-2cdf90ac).
+
 - Safety Kernel: policy snapshots cover the effective merged rules, defaults,
   invariants, bundle precedence, output scanner configuration and tag derivers.
   Bundle comments and installation timestamp edits that preserve merge order
