@@ -10,6 +10,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Case-insensitive keyword redaction preserves surrounding UTF-8 text and masks
+  the full matched keyword.
 - Policy configuration: numeric confidence values must be finite. Invalid
   configurations return a validation error.
 - MCP: JSON-RPC errors no longer expose execution ids. Errors caused by
