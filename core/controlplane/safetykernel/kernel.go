@@ -118,6 +118,9 @@ type server struct {
 	// for a topic, it replaces client-supplied risk_tags with authoritative
 	// tags derived from the job content. Prevents risk tag spoofing.
 	tagDeriverRegistry *TagDeriverRegistry
+	// Only startup and the policy-watch goroutine read/write these digests.
+	scannerDigest    string
+	tagDeriverDigest string
 
 	// actionGatePipeline runs deterministic pre-rule action-layer gates
 	// (tenant / file / url / mcp / mutation / provenance) when an
@@ -410,21 +413,14 @@ func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementReso
 	}
 	tagRegistry := NewTagDeriverRegistry()
 	registerBuiltinTagDerivers(tagRegistry)
-	// Load deriver registrations from topic registry (pack-installed derivers).
-	// These take precedence over built-in registrations.
-	if loader.configSvc != nil {
-		if entries, err := loadTopicDeriverEntries(context.Background(), loader.configSvc); err != nil {
-			slog.Warn("safety-kernel: failed to load tag derivers from topic registry", "err", err)
-		} else if n := loadTagDeriversFromTopics(tagRegistry, entries); n > 0 {
-			slog.Info("safety-kernel: loaded tag derivers from topic registry", "count", n)
-		}
-	}
+	scanners, scannerDigest := loadOutputScannersWithDigest()
 
 	srv := &server{
 		cacheTTL:           parseDurationEnv(envDecisionCacheTTL),
 		cache:              map[string]cacheEntry{},
 		cacheMaxSize:       cacheMax,
-		scanners:           loadOutputScanners(),
+		scanners:           scanners,
+		scannerDigest:      scannerDigest,
 		resultClient:       resultClient,
 		velocityChecker:    newVelocityChecker(resultClient),
 		entitlements:       resolver,
@@ -501,6 +497,7 @@ func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementReso
 	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
 	defer lifecycleCancel()
 
+	srv.reloadTagDerivers(lifecycleCtx, loader.configSvc)
 	snapshot, err = srv.policyIdentity(snapshot, policy, invariants)
 	if err != nil {
 		return fmt.Errorf("initial policy identity: %w", err)
@@ -1587,6 +1584,8 @@ func (s *server) reloadPolicy(ctx context.Context, loader *policyLoader, trigger
 
 	policy, invariants, snapshot, customBundleCount, err := loader.Load(ctx)
 	if err == nil {
+		// Install derivers before the identity comparison and decision-cache clear.
+		s.reloadTagDerivers(ctx, loader.configSvc)
 		snapshot, err = s.policyIdentity(snapshot, policy, invariants)
 	}
 	if err != nil {
@@ -1607,16 +1606,6 @@ func (s *server) reloadPolicy(ctx context.Context, loader *policyLoader, trigger
 		slog.Info("safety-kernel: policy snapshot updated", "snapshot", snapshot, "trigger", trigger)
 	}
 
-	// Reload tag derivers from topic registry. Pack installs update the
-	// topic registry and publish a config change notification, so this
-	// picks up newly installed pack derivers without a kernel restart.
-	if loader.configSvc != nil && s.tagDeriverRegistry != nil {
-		if entries, err := loadTopicDeriverEntries(ctx, loader.configSvc); err != nil {
-			slog.Warn("safety-kernel: tag deriver reload failed", "err", err, "trigger", trigger)
-		} else if n := loadTagDeriversFromTopics(s.tagDeriverRegistry, entries); n > 0 {
-			slog.Info("safety-kernel: tag derivers reloaded from topic registry", "count", n, "trigger", trigger)
-		}
-	}
 	return nil
 }
 
@@ -2041,7 +2030,10 @@ func (s *server) policyIdentity(base string, policy, invariants *config.SafetyPo
 		Version    int             `json:"version"`
 		Policy     effectivePolicy `json:"policy"`
 		Invariants effectivePolicy `json:"invariants"`
-	}{Version: 1, Policy: withoutVersion(policy), Invariants: withoutVersion(invariants)}
+		Scanners   string          `json:"scanners"`
+		Derivers   string          `json:"derivers"`
+	}{Version: 1, Policy: withoutVersion(policy), Invariants: withoutVersion(invariants),
+		Scanners: s.scannerDigest, Derivers: s.tagDeriverDigest}
 	data, err := json.Marshal(value)
 	if err != nil {
 		return "", fmt.Errorf("marshal effective policy: %w", err)

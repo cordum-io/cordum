@@ -2,6 +2,9 @@ package safetykernel
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -801,32 +804,40 @@ func containsAnyFold(values, required []string) bool {
 }
 
 func loadOutputScanners() map[string]OutputScanner {
+	scanners, _ := loadOutputScannersWithDigest()
+	return scanners
+}
+
+func loadOutputScannersWithDigest() (map[string]OutputScanner, string) {
 	scanners := cloneScanners(defaultOutputScanners())
 
 	path := strings.TrimSpace(os.Getenv(envOutputScannersPath))
 	if path == "" {
 		path = defaultOutputScannersPath
 	}
-	if path == "" {
-		return scanners
-	}
 	data, err := os.ReadFile(path) // #nosec G304,G703 -- scanner path is operator-configurable.
 	if err != nil {
 		if os.IsNotExist(err) {
-			return scanners
+			return scanners, ""
 		}
 		slog.Warn("safety-kernel: scanner config read failed", "err", err)
-		return scanners
+		return scanners, ""
 	}
 
 	var cfg outputScannersFile
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		slog.Warn("safety-kernel: scanner config parse failed", "err", err)
-		return scanners
+		return scanners, ""
 	}
 	if len(cfg.Scanners) == 0 {
-		return scanners
+		return scanners, ""
 	}
+	encoded, err := json.Marshal(cfg.Scanners)
+	if err != nil {
+		slog.Warn("safety-kernel: scanner config identity failed", "err", err)
+		return scanners, ""
+	}
+	digest := sha256.Sum256(encoded)
 
 	for name, spec := range cfg.Scanners {
 		scanner := compileScannerSpec(name, spec)
@@ -843,7 +854,7 @@ func loadOutputScanners() map[string]OutputScanner {
 		}
 	}
 	slog.Info("safety-kernel: loaded scanner config", "count", len(cfg.Scanners))
-	return scanners
+	return scanners, hex.EncodeToString(digest[:])
 }
 
 func compileScannerSpec(name string, spec outputScannerSpecFile) OutputScanner {
