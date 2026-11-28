@@ -151,7 +151,9 @@ func (s *server) handlePutPolicyGlobal(w http.ResponseWriter, r *http.Request) {
 			// PUTting `content: ""`. The loop below will delete the bundle.
 			continue
 		}
-		problems = append(problems, validatePolicyBundleCandidate(globalSectionBundleKey(name), content))
+		if err := validatePolicyBundleCandidate(globalSectionBundleKey(name), content); err != nil {
+			problems = append(problems, fmt.Errorf("invalid policy content in section %q: %w", name, err))
+		}
 	}
 	if err := errors.Join(problems...); err != nil {
 		writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, err.Error())
