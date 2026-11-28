@@ -329,6 +329,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Breaking changes
 
+- Policy publish, bundle PUT and global policy PUT now reject candidates with
+  invalid input/output decisions, unsafe or uncompilable patterns, or invalid
+  input scopes using the Safety Kernel's validator. A refusal returns HTTP 400
+  naming the failing bundles and rules without storing the policy or its audit.
+  Scanner and detector references remain kernel reload-time checks. Before
+  upgrading, review authoring clients and stored bundles: bundle PUT now also
+  refuses invalid draft content, even with `enabled: false` (task-596ef1bd).
+
 - Input policy: `require_human` thresholds (`min_severity_for_deny`,
   `min_confidence_for_deny` and `downgrade_when_prompt_only`) apply only to input
   rules marked `reviewable: true`. Unmarked input deny rules, including kernel

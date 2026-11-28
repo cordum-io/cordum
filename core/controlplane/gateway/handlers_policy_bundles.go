@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -19,6 +20,7 @@ import (
 	"github.com/cordum/cordum/core/controlplane/gateway/auth"
 	"github.com/cordum/cordum/core/controlplane/gateway/packs"
 	"github.com/cordum/cordum/core/controlplane/gateway/policybundles"
+	"github.com/cordum/cordum/core/controlplane/safetykernel"
 	"github.com/cordum/cordum/core/infra/config"
 	"github.com/cordum/cordum/core/infra/timeutil"
 	"github.com/cordum/cordum/core/licensing"
@@ -468,6 +470,18 @@ type policyBundleDetailWithShadow struct {
 	Shadow *policyshadow.ShadowPolicySummary `json:"shadow,omitempty"`
 }
 
+func validatePolicyBundleCandidate(bundleID, content string) error {
+	policy, err := config.ParseSafetyPolicy([]byte(policybundles.SanitizePolicyBundleYAML(content)))
+	if err == nil {
+		// The gateway has no scanner registry; references are checked at reload.
+		err = safetykernel.ValidatePolicyCandidate(policy, nil)
+	}
+	if err != nil {
+		return fmt.Errorf("policy bundle %q: %w", bundleID, err)
+	}
+	return nil
+}
+
 func (s *server) handlePutPolicyBundle(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStoreAndPermissionOrRole(w, r, auth.PermPolicyWrite, []string{"admin"}, s.configSvc) {
 		return
@@ -491,8 +505,8 @@ func (s *server) handlePutPolicyBundle(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, "content required")
 		return
 	}
-	if _, err := config.ParseSafetyPolicy([]byte(content)); err != nil {
-		writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, fmt.Sprintf("invalid policy content: %v", err))
+	if err := validatePolicyBundleCandidate(bundleID, content); err != nil {
+		writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, err.Error())
 		return
 	}
 
@@ -739,6 +753,17 @@ func (s *server) handlePublishPolicyBundles(w http.ResponseWriter, r *http.Reque
 		bundles[bundleID] = bundle
 	}
 	if err := policybundles.ValidateBundles(bundles); err != nil {
+		writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, err.Error())
+		return
+	}
+	var problems []error
+	for _, bundleID := range slices.Sorted(maps.Keys(bundles)) {
+		// PolicyBundleContent uses BundleEnabled, including its default-on rule.
+		if content, ok := policybundles.PolicyBundleContent(bundles[bundleID]); ok && strings.TrimSpace(content) != "" {
+			problems = append(problems, validatePolicyBundleCandidate(bundleID, content))
+		}
+	}
+	if err := errors.Join(problems...); err != nil {
 		writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, err.Error())
 		return
 	}
