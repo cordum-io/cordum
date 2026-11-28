@@ -1,8 +1,8 @@
 package scheduler
 
 // Regression coverage for the scheduler half of PR #204 blocker 2:
-// the approval fast-path must bind the short-circuit-to-SafetyAllow
-// decision to the PolicySnapshot under which the human actually
+// approval must bind a fresh REQUIRE_APPROVAL decision to the full
+// PolicySnapshot under which the human actually
 // approved. Without this binding, an approval granted under policy v1
 // would dispatch under policy v2 if the safety kernel's policy
 // rotated between admission and dispatch.
@@ -10,7 +10,7 @@ package scheduler
 // The gateway writes approval_snapshot onto the resubmitted
 // JobRequest and rotates the stored SafetyDecisionRecord.PolicySnapshot
 // to the human-approved snapshot. The scheduler fast-path requires the
-// two to match (via snapshotBase, which ignores config-overlay churn).
+// two to match exactly, including config overlays.
 // A mismatch emits an approval.revision_mismatch SIEM event and falls
 // through to a full safety re-check.
 
@@ -26,7 +26,7 @@ import (
 // exercises both sides of the binding:
 //
 //   - Accept: approval_snapshot label matches stored PolicySnapshot
-//     (base-compared) → fast-path short-circuits to SafetyAllow.
+//     exactly → a fresh REQUIRE_APPROVAL becomes SafetyAllow.
 //   - Reject (missing label): no approval_snapshot label → fast-path
 //     falls through and emits approval.revision_mismatch.
 //   - Reject (mismatched label): approval_snapshot carries a stale
@@ -47,7 +47,10 @@ func TestCheckSafetyDecision_ApprovalFastPathRequiresSnapshotBinding(t *testing.
 		t.Helper()
 		sink := &recordingSink{}
 		jobStore := newFakeJobStore()
-		engine := NewEngine(&fakeBus{}, NewSafetyBasic(), newTestRegistry(t), NewNaiveStrategy(), jobStore, nil).
+		safety := &fixedSafetyRecordChecker{record: SafetyDecisionRecord{
+			Decision: SafetyRequireApproval, ApprovalRequired: true, PolicySnapshot: snapshotV2,
+		}}
+		engine := NewEngine(&fakeBus{}, safety, newTestRegistry(t), NewNaiveStrategy(), jobStore, nil).
 			WithDispatchAuditSink(sink)
 
 		req := &pb.JobRequest{
@@ -79,7 +82,7 @@ func TestCheckSafetyDecision_ApprovalFastPathRequiresSnapshotBinding(t *testing.
 
 	t.Run("accept_matching_snapshot", func(t *testing.T) {
 		engine, sink, jobStore, req := newFixture(t, "job-accept")
-		req.Labels["approval_snapshot"] = snapshotV2 + "|cfg:any-overlay"
+		req.Labels["approval_snapshot"] = snapshotV2
 
 		rec, err := engine.checkSafetyDecision(context.Background(), req)
 		if err != nil {
@@ -113,10 +116,7 @@ func TestCheckSafetyDecision_ApprovalFastPathRequiresSnapshotBinding(t *testing.
 		// No approval_snapshot label (old gateway, pre-binding payload).
 
 		rec, err := engine.checkSafetyDecision(context.Background(), req)
-		// checkSafetyDecision falls through to SafetyBasic which
-		// happily allows this job; the important assertion is that
-		// the fast-path did NOT short-circuit and the mismatch event
-		// was emitted.
+		// The kernel still requires approval; the unbound label grants nothing.
 		if err != nil {
 			t.Fatalf("checkSafetyDecision returned unexpected error: %v", err)
 		}
@@ -141,44 +141,42 @@ func TestCheckSafetyDecision_ApprovalFastPathRequiresSnapshotBinding(t *testing.
 		}
 	})
 
-	t.Run("reject_mismatched_snapshot_label", func(t *testing.T) {
-		engine, sink, _, req := newFixture(t, "job-mismatch")
-		// approval_snapshot predates the policy rotation (v1) but
-		// the stored SafetyDecisionRecord now reflects v2. This is
-		// the TOCTOU window: gateway resolved under v2 but an
-		// attacker-controlled resubmit with a stale label should
-		// not be honored by the fast-path.
-		req.Labels["approval_snapshot"] = snapshotV1
+	for _, asserted := range []string{snapshotV1, snapshotV2 + "|cfg:any-overlay"} {
+		t.Run("reject_mismatched_snapshot_label/"+asserted, func(t *testing.T) {
+			engine, sink, _, req := newFixture(t, "job-mismatch")
+			// approval_snapshot predates the policy rotation (v1) but
+			// the stored SafetyDecisionRecord now reflects v2. This is
+			// the TOCTOU window: gateway resolved under v2 but an
+			// attacker-controlled resubmit with a stale label should
+			// not be honored by the fast-path.
+			req.Labels["approval_snapshot"] = asserted
 
-		rec, err := engine.checkSafetyDecision(context.Background(), req)
-		if err != nil {
-			t.Fatalf("checkSafetyDecision returned unexpected error: %v", err)
-		}
-		if rec.Reason == "approval granted" {
-			t.Fatalf("fast-path must not short-circuit on snapshot mismatch")
-		}
-		if sink.count() != 1 {
-			t.Fatalf("expected exactly 1 SIEM event, got %d", sink.count())
-		}
-		ev := sink.last()
-		if ev.EventType != audit.EventApprovalRevisionMismatch {
-			t.Fatalf("expected event_type=%q, got %q", audit.EventApprovalRevisionMismatch, ev.EventType)
-		}
-		if ev.Extra["stored_snapshot"] != snapshotV2 {
-			t.Errorf("extra.stored_snapshot=%q want %q", ev.Extra["stored_snapshot"], snapshotV2)
-		}
-		if ev.Extra["asserted_snapshot"] != snapshotV1 {
-			t.Errorf("extra.asserted_snapshot=%q want %q", ev.Extra["asserted_snapshot"], snapshotV1)
-		}
-		if ev.Extra["topic"] != "job.gtm-engine.send-email" {
-			t.Errorf("extra.topic=%q want job.gtm-engine.send-email", ev.Extra["topic"])
-		}
-		if ev.Action != "scheduler.approval_fast_path_reject" {
-			t.Errorf("action=%q want scheduler.approval_fast_path_reject", ev.Action)
-		}
-	})
+			rec, err := engine.checkSafetyDecision(context.Background(), req)
+			if err != nil {
+				t.Fatalf("checkSafetyDecision returned unexpected error: %v", err)
+			}
+			if rec.Reason == "approval granted" {
+				t.Fatalf("fast-path must not short-circuit on snapshot mismatch")
+			}
+			if sink.count() != 1 {
+				t.Fatalf("expected exactly 1 SIEM event, got %d", sink.count())
+			}
+			ev := sink.last()
+			if ev.EventType != audit.EventApprovalRevisionMismatch {
+				t.Fatalf("expected event_type=%q, got %q", audit.EventApprovalRevisionMismatch, ev.EventType)
+			}
+			if ev.Extra["stored_snapshot"] != snapshotV2 {
+				t.Errorf("extra.stored_snapshot=%q want %q", ev.Extra["stored_snapshot"], snapshotV2)
+			}
+			if ev.Extra["asserted_snapshot"] != asserted {
+				t.Errorf("extra.asserted_snapshot=%q want %q", ev.Extra["asserted_snapshot"], asserted)
+			}
+			if ev.Extra["topic"] != "job.gtm-engine.send-email" {
+				t.Errorf("extra.topic=%q want job.gtm-engine.send-email", ev.Extra["topic"])
+			}
+			if ev.Action != "scheduler.approval_fast_path_reject" {
+				t.Errorf("action=%q want scheduler.approval_fast_path_reject", ev.Action)
+			}
+		})
+	}
 }
-
-// Ensure the import is retained even if future refactors drop
-// the only consumer accidentally.
-var _ context.Context = context.Background()
