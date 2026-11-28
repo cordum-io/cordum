@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+- Add a qualification pin manifest schema, writer, validator, and image-digest comparison library; no qualification was run.
+
 - Decision-log index keys expire with `CORDUM_DECISION_LOG_TTL_SECONDS`, refreshed
   at each append, in the store and the cordumctl governance helper (task-f6a68292).
 
