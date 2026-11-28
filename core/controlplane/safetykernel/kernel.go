@@ -377,9 +377,13 @@ func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementReso
 	policySource := policySourceFromEnv(cfg.SafetyPolicyPath)
 	loader := newPolicyLoader(cfg, policySource, resolver)
 	defer loader.Close()
+	scanners, scannerDigest := loadOutputScannersWithDigest()
 	policy, invariants, snapshot, customBundleCount, err := loader.Load(context.Background())
 	if err != nil {
 		return fmt.Errorf("load safety policy: %w", err)
+	}
+	if err := ValidatePolicyCandidate(applyKernelInvariants(policy, invariants), scanners); err != nil {
+		return fmt.Errorf("load safety policy: %w: %w", errInvalidPolicyCandidate, err)
 	}
 
 	var natsBus *bus.NatsBus
@@ -416,7 +420,6 @@ func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementReso
 	}
 	tagRegistry := NewTagDeriverRegistry()
 	registerBuiltinTagDerivers(tagRegistry)
-	scanners, scannerDigest := loadOutputScannersWithDigest()
 
 	srv := &server{
 		cacheTTL:           parseDurationEnv(envDecisionCacheTTL),

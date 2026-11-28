@@ -2,8 +2,12 @@ package safetykernel
 
 import (
 	"context"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cordum/cordum/core/audit"
 	"github.com/cordum/cordum/core/infra/config"
@@ -137,6 +141,35 @@ func TestPolicyCandidateLoadFailureDoesNotCountAsRejection(t *testing.T) {
 	require.Equal(t, before, h.identity(t))
 	require.Equal(t, count, testutil.ToFloat64(policyCandidateRejectedTotal))
 	require.Empty(t, sender.snapshot())
+}
+
+func TestPolicyCandidateInvalidFileStopsStartup(t *testing.T) {
+	pseEnv(t, false)
+	t.Setenv("SAFETY_POLICY_CONFIG_DISABLE", "1")
+	t.Setenv("CORDUM_OTEL_ENDPOINT", "")
+	policyPath := filepath.Join(t.TempDir(), "policy.yaml")
+	require.NoError(t, os.WriteFile(policyPath, []byte(candidateGuard("[")), 0600))
+	probe, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, probe.Close()) })
+	addr := probe.Addr().String()
+	// The occupied service address bounds the pre-fix run without starting a
+	// kernel. Outbound NATS/Redis attempts remain observable in the accept queue.
+	err = RunWithEntitlements(&config.Config{
+		SafetyPolicyPath: policyPath, SafetyKernelAddr: addr,
+		NatsURL: "nats://" + addr, RedisURL: "redis://" + addr,
+	}, nil)
+	require.NoError(t, probe.SetDeadline(time.Now().Add(25*time.Millisecond)))
+	conn, acceptErr := probe.Accept()
+	if conn != nil {
+		require.NoError(t, conn.Close())
+		t.Error("invalid candidate opened an outbound connection")
+	} else {
+		var timeout net.Error
+		require.ErrorAs(t, acceptErr, &timeout)
+		require.True(t, timeout.Timeout())
+	}
+	require.ErrorContains(t, err, "candidate-guard")
 }
 
 func candidateRule(kind, decision string, patterns, scanners, detectors []string, scope *config.ScopeConfig) *config.SafetyPolicy {
