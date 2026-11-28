@@ -2,6 +2,8 @@ package safetykernel
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"path"
@@ -448,8 +450,13 @@ func loadTopicDeriverEntries(ctx context.Context, cfgSvc *configsvc.Service) ([]
 	}
 
 	var entries []topicDeriverEntry
-	for _, v := range doc.Data {
-		raw, err := json.Marshal(v)
+	keys := make([]string, 0, len(doc.Data))
+	for key := range doc.Data {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		raw, err := json.Marshal(doc.Data[key])
 		if err != nil {
 			continue
 		}
@@ -467,6 +474,29 @@ func loadTopicDeriverEntries(ctx context.Context, cfgSvc *configsvc.Service) ([]
 		}
 	}
 	return entries, nil
+}
+
+// reloadTagDerivers keeps the last applied registry and digest on read failure.
+func (s *server) reloadTagDerivers(ctx context.Context, cfgSvc *configsvc.Service) {
+	if cfgSvc == nil || s.tagDeriverRegistry == nil {
+		return
+	}
+	entries, err := loadTopicDeriverEntries(ctx, cfgSvc)
+	if err != nil {
+		slog.Warn("safety-kernel: tag deriver reload failed", "err", err)
+		return
+	}
+	data, err := json.Marshal(entries)
+	if err != nil {
+		slog.Warn("safety-kernel: tag deriver identity failed", "err", err)
+		return
+	}
+	n := loadTagDeriversFromTopics(s.tagDeriverRegistry, entries)
+	digest := sha256.Sum256(data)
+	s.tagDeriverDigest = hex.EncodeToString(digest[:])
+	if n > 0 {
+		slog.Info("safety-kernel: tag derivers reloaded from topic registry", "count", n)
+	}
 }
 
 func isRedisNil(err error) bool {
