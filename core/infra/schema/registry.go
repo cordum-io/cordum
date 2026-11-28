@@ -21,6 +21,17 @@ const (
 // ErrIDNotAvailable refuses a tenant write to an id it cannot own.
 var ErrIDNotAvailable = errors.New("schema id not available")
 
+// ErrInvalidID refuses ids whose braces would change the owner's Redis hash tag.
+var ErrInvalidID = errors.New("invalid schema id")
+
+// CheckID rejects Redis hash-tag delimiters without changing stored key names.
+func CheckID(id string) error {
+	if strings.ContainsAny(id, "{}") {
+		return ErrInvalidID
+	}
+	return nil
+}
+
 // Registry stores JSON Schemas in Redis and validates payloads.
 type Registry struct {
 	client redis.UniversalClient
@@ -61,6 +72,9 @@ func (r *Registry) Close() error {
 
 // Register stores a schema by id.
 func (r *Registry) Register(ctx context.Context, id string, schema []byte) error {
+	if err := CheckID(id); err != nil {
+		return err
+	}
 	if r == nil || r.client == nil {
 		return fmt.Errorf("registry unavailable")
 	}
@@ -71,14 +85,19 @@ func (r *Registry) Register(ctx context.Context, id string, schema []byte) error
 	if len(schema) == 0 {
 		return fmt.Errorf("schema body required")
 	}
-	now := time.Now().UTC()
-	pipe := r.client.TxPipeline()
-	pipe.Set(ctx, schemaKey(id), schema, 0)
-	pipe.ZAdd(ctx, schemaIndexKey(), redis.Z{Score: float64(now.Unix()), Member: id})
-	pipe.ZRemRangeByRank(ctx, schemaIndexKey(), 0, -schemaIndexMaxLen-1)
-	_, err := pipe.Exec(ctx)
-	if err != nil {
+	if err := r.client.Set(ctx, schemaKey(id), schema, 0).Err(); err != nil {
 		return fmt.Errorf("register schema %s: %w", id, err)
+	}
+	return r.indexSchema(ctx, id)
+}
+
+// indexSchema runs after the document write, outside any owner-checked step.
+func (r *Registry) indexSchema(ctx context.Context, id string) error {
+	pipe := r.client.Pipeline()
+	pipe.ZAdd(ctx, schemaIndexKey(), redis.Z{Score: float64(time.Now().Unix()), Member: id})
+	pipe.ZRemRangeByRank(ctx, schemaIndexKey(), 0, -schemaIndexMaxLen-1)
+	if _, err := pipe.Exec(ctx); err != nil {
+		return fmt.Errorf("index schema %s: %w", id, err)
 	}
 	return nil
 }
@@ -101,6 +120,9 @@ func (r *Registry) Get(ctx context.Context, id string) ([]byte, error) {
 
 // Delete removes a schema from the registry.
 func (r *Registry) Delete(ctx context.Context, id string) error {
+	if err := CheckID(id); err != nil {
+		return err
+	}
 	if r == nil || r.client == nil {
 		return fmt.Errorf("registry unavailable")
 	}
@@ -110,11 +132,13 @@ func (r *Registry) Delete(ctx context.Context, id string) error {
 	}
 	pipe := r.client.TxPipeline()
 	pipe.Del(ctx, schemaKey(id))
-	pipe.ZRem(ctx, schemaIndexKey(), id)
 	pipe.Del(ctx, ownerKey(id))
 	_, err := pipe.Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("delete schema %s: %w", id, err)
+	}
+	if err := r.client.ZRem(ctx, schemaIndexKey(), id).Err(); err != nil {
+		return fmt.Errorf("remove schema index %s: %w", id, err)
 	}
 	return nil
 }
@@ -199,6 +223,9 @@ func (r *Registry) VisibleTo(ctx context.Context, ids []string, tenant string) (
 
 // RegisterOwned stores a document and its owner in one owner-checked step.
 func (r *Registry) RegisterOwned(ctx context.Context, id, tenant string, schema []byte) error {
+	if err := CheckID(id); err != nil {
+		return err
+	}
 	if r == nil || r.client == nil {
 		return fmt.Errorf("registry unavailable")
 	}
@@ -220,8 +247,6 @@ func (r *Registry) RegisterOwned(ctx context.Context, id, tenant string, schema 
 		} else {
 			pipe.Set(ctx, schemaKey(id), schema, 0)
 			pipe.Set(ctx, ownerKey(id), tenant, 0)
-			pipe.ZAdd(ctx, schemaIndexKey(), redis.Z{Score: float64(time.Now().Unix()), Member: id})
-			pipe.ZRemRangeByRank(ctx, schemaIndexKey(), 0, -schemaIndexMaxLen-1)
 		}
 		if _, err := pipe.Exec(ctx); err != nil {
 			return err
@@ -231,11 +256,14 @@ func (r *Registry) RegisterOwned(ctx context.Context, id, tenant string, schema 
 	if err != nil {
 		return fmt.Errorf("register schema %s: %w", id, err)
 	}
-	return nil
+	return r.indexSchema(ctx, id)
 }
 
-// DeleteOwned removes a document, owner and index entry in one checked step.
+// DeleteOwned removes a document and owner in one checked step, then its index entry.
 func (r *Registry) DeleteOwned(ctx context.Context, id, tenant string) error {
+	if err := CheckID(id); err != nil {
+		return err
+	}
 	if r == nil || r.client == nil {
 		return fmt.Errorf("registry unavailable")
 	}
@@ -253,7 +281,6 @@ func (r *Registry) DeleteOwned(ctx context.Context, id, tenant string) error {
 		var refusal error
 		if tenant != "" && owner == tenant {
 			pipe.Del(ctx, schemaKey(id), ownerKey(id))
-			pipe.ZRem(ctx, schemaIndexKey(), id)
 		} else if owner == "" && exists {
 			refusal = ErrIDNotAvailable
 		} else {
@@ -266,6 +293,9 @@ func (r *Registry) DeleteOwned(ctx context.Context, id, tenant string) error {
 	}, redisutil.WithKeys(ownerKey(id), schemaKey(id)))
 	if err != nil {
 		return fmt.Errorf("delete schema %s: %w", id, err)
+	}
+	if err := r.client.ZRem(ctx, schemaIndexKey(), id).Err(); err != nil {
+		return fmt.Errorf("remove schema index %s: %w", id, err)
 	}
 	return nil
 }
@@ -281,6 +311,9 @@ func ownedState(ctx context.Context, tx *redis.Tx, id string) (string, bool, err
 
 // GetOwned reads the owner and document together, returning only visible bytes.
 func (r *Registry) GetOwned(ctx context.Context, id, tenant string) ([]byte, error) {
+	if err := CheckID(id); err != nil {
+		return nil, err
+	}
 	if r == nil || r.client == nil {
 		return nil, fmt.Errorf("registry unavailable")
 	}
