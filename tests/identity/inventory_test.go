@@ -169,10 +169,10 @@ var inventory = map[string]use{
 	"core/controlplane/gateway/handlers_stream.go|(*server).startBusTaps|subscribe|capsdk.SubjectDLQ":                  serves(1, BusGatewayDLQ),
 	"core/controlplane/gateway/handlers_stream.go|(*server).startBusTaps|subscribe|subject":                            serves(1, BusGatewayStream),
 
-	"core/controlplane/safetykernel/kernel.go|RunWithEntitlements|listen|net.Listen":              serves(1, GRPCSafetyKernel),
-	"core/controlplane/safetykernel/kernel.go|RunWithEntitlements|listen|http.Server{} adminSrv":  outside(1, probeServer),
-	"core/controlplane/safetykernel/kernel.go|RunWithEntitlements|listen|adminSrv.ListenAndServe": outside(1, probeServer),
-	"core/controlplane/safetykernel/kernel.go|newGRPCServer|listen|grpc.NewServer":                serves(1, GRPCSafetyKernel),
+	"core/controlplane/safetykernel/kernel.go|RunWithEntitlementsContext|listen|net.Listen":              serves(1, GRPCSafetyKernel),
+	"core/controlplane/safetykernel/kernel.go|RunWithEntitlementsContext|listen|http.Server{} adminSrv":  outside(1, probeServer),
+	"core/controlplane/safetykernel/kernel.go|RunWithEntitlementsContext|listen|adminSrv.ListenAndServe": outside(1, probeServer),
+	"core/controlplane/safetykernel/kernel.go|newGRPCServer|listen|grpc.NewServer":                       serves(1, GRPCSafetyKernel),
 
 	"core/controlplane/scheduler/engine.go|(*Engine).Start|subscribe|capsdk.SubjectHeartbeat":     serves(1, BusWorker),
 	"core/controlplane/scheduler/engine.go|(*Engine).Start|subscribe|capsdk.SubjectSubmit":        serves(2, BusJobSubmit),
