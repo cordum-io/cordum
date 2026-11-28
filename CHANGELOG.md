@@ -12,6 +12,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Safety kernel: graceful shutdown now also stops the admin HTTP server, and
+  `safetykernel.RunWithEntitlementsContext` runs the kernel until its context
+  is cancelled, so gateway tests stop the in-process kernels they start
+  (task-1e40998f).
+
 - Safety Kernel: reject the whole policy candidate instead of skipping malformed
   bundles or input/output rules with invalid decisions, unsafe or uncompilable
   patterns, invalid scopes, or unknown scanners/detectors. Startup fails on an
