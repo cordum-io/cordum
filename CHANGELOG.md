@@ -1528,6 +1528,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- MCP mutating-tools documentation distinguishes audit event types from
+  path-dependent event counts and uses the emitted audit field names.
+
 - Worker reads: a worker belongs to the tenant of its worker credential. For a
   caller without cross-tenant access, `GET /api/v1/workers` lists only that
   tenant's workers, `GET /api/v1/workers/{id}` and
