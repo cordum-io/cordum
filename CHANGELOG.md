@@ -12,6 +12,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Safety Kernel: reject the whole policy candidate instead of skipping malformed
+  bundles or input/output rules with invalid decisions, unsafe or uncompilable
+  patterns, invalid scopes, or unknown scanners/detectors. Startup fails on an
+  invalid candidate; reload retains the last known-good policy and records
+  `cordum_safety_policy_candidate_rejected_total` and a `safety.policy_change`
+  audit event with decision `rejected` (once while the rejection is unchanged).
+  Before upgrading, review policy configuration behind
+  `skipping malformed policy fragment`, `skipping input rule`,
+  `skipping output rule`, rejected-pattern,
+  and unknown-scanner warnings: those errors now prevent startup. Bundles over
+  the plan's bundle limit remain skipped and logged as
+  `custom policy bundle skipped by tier limit` (task-38e28b7b).
+
 - Audit: the NATS audit consumer logs a SIEM export failure and counts it in
   `cordum_audit_events_dropped_total{reason="export_failed"}`. The bus acks the
   message, so a failed export is not retried (task-02211eed).
