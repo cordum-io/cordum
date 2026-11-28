@@ -10,6 +10,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Safety Kernel: policy snapshots cover the effective merged rules, defaults,
+  invariants, bundle precedence, output scanner configuration and tag derivers.
+  Bundle comments and installation timestamp edits that preserve merge order
+  no longer change the identity. On upgrade, every active snapshot changes once;
+  file-only deployments gain a `|cfg:` suffix. Request pending Edge approvals
+  bound to the old snapshot again. Where no policy file is configured, pending
+  job approvals are re-checked against current policy when approved. Keep
+  `OUTPUT_SCANNERS_PATH` content identical across kernel replicas (task-e8c671bc).
+
 - Scheduler (CAP-PRODUCTION profile): a bus message whose earlier delivery did
   not finish, because its handler asked for a retry or the scheduler stopped
   during the run, is processed again on redelivery instead of being
