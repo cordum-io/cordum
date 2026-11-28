@@ -103,7 +103,7 @@ NATS bus (sys.* + job.* + worker.<id>.jobs)
     approval event does not satisfy destructive-action provenance.
   - Evidence export: `POST /api/v1/edge/sessions/{id}/export` returns the
     full session bundle (events + approvals + artifacts), redaction
-    enforced server-side.
+    applied server-side to the export ([CLM-008](contract/claims.yaml), status supported).
   - Dashboard surfaces under `/edge/sessions` (list) and the per-session
     timeline + approvals drawer.
   - Wrapper-vs-enterprise: `cordumctl edge claude` is the developer/demo
