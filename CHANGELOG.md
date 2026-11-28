@@ -10,6 +10,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Case-insensitive keyword redaction preserves surrounding UTF-8 text and masks
+  the full matched keyword.
 - Audit: after HMAC activation, every later event requires a valid signature;
   missing signatures make verification `compromised`. Verification without the
   key reports `partial`, which approval action gates treat as `compromised`.
