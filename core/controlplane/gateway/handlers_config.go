@@ -338,6 +338,10 @@ func (s *server) handleRegisterSchema(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, errorCodeConfigSchemaViolation, "schema id required")
 		return
 	}
+	if err := schema.CheckID(req.ID); err != nil {
+		writeJSONError(w, http.StatusBadRequest, errorCodeConfigSchemaViolation, "invalid schema id")
+		return
+	}
 	data, err := json.Marshal(req.Schema)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, errorCodeConfigSchemaViolation, "invalid schema")
@@ -410,6 +414,10 @@ func (s *server) handleGetSchema(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, errorCodeConfigSchemaViolation, "schema id required")
 		return
 	}
+	if err := schema.CheckID(id); err != nil {
+		writeJSONError(w, http.StatusBadRequest, errorCodeConfigSchemaViolation, "invalid schema id")
+		return
+	}
 	tenant, bound := s.schemaTenantScope(r)
 	if bound {
 		owner, err := s.schemaRegistry.Owner(r.Context(), id)
@@ -454,6 +462,10 @@ func (s *server) handleDeleteSchema(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if id == "" {
 		writeJSONError(w, http.StatusBadRequest, errorCodeConfigSchemaViolation, "schema id required")
+		return
+	}
+	if err := schema.CheckID(id); err != nil {
+		writeJSONError(w, http.StatusBadRequest, errorCodeConfigSchemaViolation, "invalid schema id")
 		return
 	}
 	tenant, bound := s.schemaTenantScope(r)
@@ -543,6 +555,13 @@ func (s *server) schemaCountAllows(w http.ResponseWriter, r *http.Request) bool 
 
 // visibleSchemaIDs keeps platform ids and the tenant's own, up to limit.
 func (s *server) visibleSchemaIDs(r *http.Request, ids []string, tenant string, limit int64) ([]string, error) {
+	valid := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if schema.CheckID(id) == nil {
+			valid = append(valid, id)
+		}
+	}
+	ids = valid
 	shown, err := s.schemaRegistry.VisibleTo(r.Context(), ids, tenant)
 	if err != nil {
 		return nil, err
