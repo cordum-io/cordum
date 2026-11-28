@@ -5,10 +5,50 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+- Add a qualification pin manifest schema, writer, validator, and image-digest comparison library; no qualification was run.
+
 - Decision-log index keys expire with `CORDUM_DECISION_LOG_TTL_SECONDS`, refreshed
   at each append, in the store and the cordumctl governance helper (task-f6a68292).
 
 ### Fixed
+
+- Edge sessions: an idempotent replay of `POST /api/v1/edge/sessions` reports `session.assurance_state` from the session's current facts, as get and list do, so a session that has ended or whose heartbeat has lapsed replays as `stale` (task-bb5151fe).
+
+- Audit: the NATS audit consumer logs a SIEM export failure and counts it in
+  `cordum_audit_events_dropped_total{reason="export_failed"}`. The bus acks the
+  message, so a failed export is not retried (task-02211eed).
+
+- Safety kernel: under enforce, a legacy raw policy signature sidecar whose value
+  is empty or not 64 bytes is refused as malformed (`ErrBundleSignatureMalformed`),
+  like the JSON format; it was refused with a generic error (task-b8b18528).
+
+- Safety Kernel: output scanner loading applies deterministic name precedence,
+  and policy snapshots identify the installed scanner definitions. Review
+  `OUTPUT_SCANNERS_PATH` to keep one definition per normalized scanner name and
+  identical configuration across replicas (task-e8c671bc).
+
+- Case-insensitive keyword redaction preserves surrounding UTF-8 text and masks
+  the full matched keyword.
+- Audit: after HMAC activation, every later event requires a valid signature;
+  missing signatures make verification `compromised`. Verification without the
+  key reports `partial`, which approval action gates treat as `compromised`.
+  Verification responses include `hmac_activated_seq`, `unauthenticated_events`
+  and `integrity` (`authenticated` or `hash_chain_only`), with `hmac_missing` and
+  `hmac_unverified` gap types. Existing chains activate at their first signed
+  append after upgrading; earlier events are reported as unauthenticated history.
+  Once `CORDUM_AUDIT_HMAC_KEY` is set, keep it configured on every audit writer:
+  subsequent unsigned events are reported as compromised. Dashboard rendering
+  of the new fields follows in M1-R11B (M1-R11, task-a9b23672).
+- Scheduler: the deadline sweep re-checks the job's live deadline immediately
+  before marking it TIMEOUT, so an extension visible at that check is not
+  timed out from a stale sweep result (task-e2133924).
+
+- MCP: approval records from the registry approval gate
+  (`GET /api/v1/mcp/approvals` and the dashboard approval card) now store and
+  show tool-call arguments in redacted form, the same form the `mcp.tool.pre`
+  event shows. `args_hash` still binds the exact original arguments. Records
+  written before the upgrade are not rewritten. No configuration needs review
+  (task-2cdf90ac).
 
 - Safety Kernel: policy snapshots cover the effective merged rules, defaults,
   invariants, bundle precedence, output scanner configuration and tag derivers.
@@ -113,6 +153,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   MCP (task-7c148803).
 
 - cordumctl: the `CORDUM_ADMIN_PASSWORD` that `cordumctl up --dev` generates meets the gateway's password policy, so the admin user is seeded, and a `.env` definition that Compose reads as empty, such as `CORDUM_API_KEY="" # note` or `export CORDUM_API_KEY=`, is filled in place (task-d23dda77).
+
+- cordumctl: concurrent `cordumctl up --dev` runs in one directory keep the `.env` credentials and `cordum.yaml` the first run wrote. A run that finds another in progress stops and asks you to retry, `.env` is replaced as a whole, and an existing `cordum.yaml` is never overwritten (task-bbb80101).
 
 - Gateway: a job submit, over HTTP or gRPC, now stores its policy audit entry
   before the job is dispatched. While that entry cannot be stored, the submit
@@ -257,6 +299,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - MCP docs: `docs/mcp/approval_hold.md` and `docs/mcp-server.md` now state that a policy-gated `tools/call` with a blank agent ID answers `-32098` `no_identity` before any approval access, and that missing tenant, session or execution metadata answers `-32097` `missing_mcp_metadata` for plain and ref-bearing calls (task-850c7a0e).
 
 ### Breaking changes
+
+- Input policy: `require_human` thresholds (`min_severity_for_deny`,
+  `min_confidence_for_deny` and `downgrade_when_prompt_only`) apply only to input
+  rules marked `reviewable: true`. Unmarked input deny rules, including kernel
+  invariant input rules, stay `DENY`. Before upgrading, set `reviewable: true`
+  on each input deny rule that should send ambiguous matches to approval
+  (task-21842f05).
 
 - Policy decisions: a request rejected by a kernel invariant, policy deny rule,
   tenant MCP deny, effective-config deny or input-rule deny is denied even when
@@ -690,6 +739,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   instead of TanStack, without changing table behavior (task-fc8b600a).
 
 ### Added
+
+- Audit: `cordum_audit_export_backlog` counts events accepted by the buffered
+  SIEM exporter that have not yet been exported or dropped, including queued
+  and in-flight events. Under `AUDIT_TRANSPORT=nats`, the broker backlog is the
+  JetStream consumer's pending count; this gauge does not include it
+  (task-75606d62).
 
 - Retention contract (PR2-08): a deletion-proof map, `TestRetentionProofMapContract`
   checker and Redis `tracescan` helper, plus `TestRetentionBackupWindow` pinning
@@ -1492,6 +1547,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- MCP mutating-tools documentation distinguishes audit event types from
+  path-dependent event counts and uses the emitted audit field names.
+
 - Worker reads: a worker belongs to the tenant of its worker credential. For a
   caller without cross-tenant access, `GET /api/v1/workers` lists only that
   tenant's workers, `GET /api/v1/workers/{id}` and
@@ -1979,6 +2037,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ### CI and documentation
 
 - `go test ./...` checks marked env names, defaults and endpoints in the docs, and Platform Smoke runs the quickstart's marked commands against its stack and counts the rest with reasons.
+- The docs check (`tools/docscheck`) closes a code fence only at a closing line indented by at most 3 spaces, and checks a `curl -G` or `curl --get` example that sends data as GET. Combined short flags such as `-sG` are not parsed (task-17cc8197).
 - Five review corrections (task-127a7dba). The VS Code Copilot MCP quickstart asks for a static API key with a configured principal, because the generated `mcp.json` carries the credential only in `X-API-Key`. The data-inventory contract test binds a JetStream stream name to the innermost function parameter that declares it, so a parameter that shadows a file-level const no longer reads as that const's value. The A2A governed demo fails whenever the worker log names the denied job. The configuration reference states that `POLICY_CHECK_FAIL_MODE=open` makes the scheduler refuse to start under CAP-PRODUCTION. The release Alpine upgrade guard reads each word before `apk upgrade --no-cache` after removing quotes and backslashes, so `"exit" 0`, `\exit 0` and `e"xi"t 0` fail closed.
 - The workflow credential scanner no longer reports `SOURCE_OVERSIZE` for a locally built native binary that a workflow runs, such as the `bin/cordumctl` that three demo workflows run for `generate-certs`, so a clean checkout and a built one scan the same. A file over the 256 KiB source bound counts as a program on an exec edge only when it starts with an ELF, PE or Mach-O header and has a NUL byte in its first line. An oversized script, and a `source` or `bash` edge to any oversized file, still report `SOURCE_OVERSIZE` (task-13b4b48c).
 - Added `docs/contract/threat-model.md`, the platform threat model for the M0 security contract: assets, adversaries, trust boundaries, a trusted-component inventory covering every `cmd/` service, reference-monitor properties with their current status, five explicit non-promises and the deployment boundary. Documentation only; no behavior changes.
