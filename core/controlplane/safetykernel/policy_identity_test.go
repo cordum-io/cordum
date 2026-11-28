@@ -2,6 +2,7 @@ package safetykernel
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -206,6 +207,17 @@ func TestPolicyIdentityKeepsDeriversOnReadError(t *testing.T) {
 	tags, ok := h.srv.tagDeriverRegistry.Derive("job.identity", map[string]string{"mcp.tool": "probe"}, nil)
 	if after := h.identity(t); after != before || digest != h.srv.tagDeriverDigest || !ok || !reflect.DeepEqual(tags, []string{"cinitial-tag"}) {
 		t.Fatalf("read error changed active identity, digest or deriver: %+v -> %+v; tags %v", before, after, tags)
+	}
+}
+
+func TestPolicyIdentityRejectsUnencodablePolicy(t *testing.T) {
+	s := &server{}
+	policy := &config.SafetyPolicy{
+		RequireHuman: config.RequireHumanThreshold{MinConfidenceForDeny: float32(math.NaN())},
+	}
+	identity, err := s.policyIdentity("base", policy, nil)
+	if identity != "" || err == nil || !strings.Contains(err.Error(), "marshal effective policy") {
+		t.Fatalf("unencodable policy identity = %q, error = %v", identity, err)
 	}
 }
 
