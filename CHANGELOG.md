@@ -10,6 +10,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Scheduler: the deadline sweep re-checks the job's live deadline immediately
+  before marking it TIMEOUT, so an extension visible at that check is not
+  timed out from a stale sweep result (task-e2133924).
+
 - MCP: approval records from the registry approval gate
   (`GET /api/v1/mcp/approvals` and the dashboard approval card) now store and
   show tool-call arguments in redacted form, the same form the `mcp.tool.pre`
