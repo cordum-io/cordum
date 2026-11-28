@@ -20,6 +20,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   dispatch; if the policy changed and still requires approval, the job returns
   to approval. No configuration changes are required (M1-R09B).
 
+- Safety kernel: graceful shutdown now also stops the admin HTTP server, and
+  `safetykernel.RunWithEntitlementsContext` runs the kernel until its context
+  is cancelled, so gateway tests stop the in-process kernels they start
+  (task-1e40998f).
+
+- Safety Kernel: reject the whole policy candidate instead of skipping malformed
+  bundles or input/output rules with invalid decisions, unsafe or uncompilable
+  patterns, invalid scopes, or unknown scanners/detectors. Startup fails on an
+  invalid candidate; reload retains the last known-good policy and records
+  `cordum_safety_policy_candidate_rejected_total` and a `safety.policy_change`
+  audit event with decision `rejected` (once while the rejection is unchanged).
+  Before upgrading, review policy configuration behind
+  `skipping malformed policy fragment`, `skipping input rule`,
+  `skipping output rule`, rejected-pattern,
+  and unknown-scanner warnings: those errors now prevent startup. Bundles over
+  the plan's bundle limit remain skipped and logged as
+  `custom policy bundle skipped by tier limit` (task-38e28b7b).
+
+- Edge sessions: an idempotent replay of `POST /api/v1/edge/sessions` reports `session.assurance_state` from the session's current facts, as get and list do, so a session that has ended or whose heartbeat has lapsed replays as `stale` (task-bb5151fe).
+
 - Audit: the NATS audit consumer logs a SIEM export failure and counts it in
   `cordum_audit_events_dropped_total{reason="export_failed"}`. The bus acks the
   message, so a failed export is not retried (task-02211eed).
@@ -303,6 +323,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - Protected-operation contract: `docs/contract/protected-operation.md` now points to [ADR-011](docs/adr/011-execution-grant-format.md), the proposed execution-grant format, for M2A-01's open questions and the grant issuer key row. ADR-011 is a design; it implements no schema, verifier, broker or protected operation (task-e43b5876).
 - Enforcement matrix: `docs/contract/enforcement-matrix.yaml` has a `ref_tests` section that links each code ref of an enforced cell to existing tests, or records a gap where none exists (three today: the agentd throttle mapping, the scheduler throttle requeue and the `budgets.max_concurrent_jobs` limit). `tests/contract` rejects a missing or orphan entry, an unknown test, an empty list without a gap and a gap alongside tests (task-4c0b9fe8).
 - MCP docs: `docs/mcp/approval_hold.md` and `docs/mcp-server.md` now state that a policy-gated `tools/call` with a blank agent ID answers `-32098` `no_identity` before any approval access, and that missing tenant, session or execution metadata answers `-32097` `missing_mcp_metadata` for plain and ref-bearing calls (task-850c7a0e).
+- OpenAPI: `PUT /api/v1/policy/output/rules/{id}` (`upsertOutputRule`) now describes what the gateway does. It enables or disables an existing output rule, takes a body with only `enabled`, and returns the rule id, `enabled`, `bundle_id` and `updated_at`. The spec lists its `403` and `404` responses, its `409` (`POLICY_SIGNING_REQUIRED` when, under enforce, the stored bundle holding the rule does not verify; `POLICY_VERSION_CONFLICT` when the policy changed during the write) and its `503` (`POLICY_SIGNING_REQUIRED` when, under enforce, no trusted policy signing key resolves). The regenerated dashboard, TypeScript and Python clients type the body and result as `OutputRuleToggleRequest` and `OutputRuleToggleResult` (task-8823f912).
 
 ### Breaking changes
 
@@ -1031,7 +1052,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   the enforce signature mode an unverified bundle is refused with 409
   `POLICY_SIGNING_REQUIRED` and nothing is written; re-sign it with
   `cordumctl policy resign --bundle <id>` or reinstall its pack. In warn or
-  off mode the toggled content is stored unsigned. The audit entry names the
+  off mode the bundle is re-signed only when its stored content verifies and
+  a policy signing key loads; otherwise the toggled content is stored
+  unsigned and any stale signature is removed. The audit entry names the
   bundle and the new signature's key id and hash (task-90788e98).
 
 - MCP: `tools/call` refuses arguments that repeat an object key, at any

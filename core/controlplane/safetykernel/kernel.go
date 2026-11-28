@@ -121,6 +121,9 @@ type server struct {
 	// Only startup and the policy-watch goroutine read/write these digests.
 	scannerDigest    string
 	tagDeriverDigest string
+	// Only startup and the policy-watch goroutine access candidate rejection state.
+	policyAuditSender      audit.AuditSender
+	lastCandidateRejection string
 
 	// actionGatePipeline runs deterministic pre-rule action-layer gates
 	// (tenant / file / url / mcp / mutation / provenance) when an
@@ -356,8 +359,17 @@ func serverTransportCredentials(ctx context.Context) (grpc.ServerOption, error) 
 }
 
 // RunWithEntitlements starts the Safety Kernel with an optional shared
-// entitlement resolver. Nil falls back to community defaults.
+// entitlement resolver. Nil falls back to community defaults. It runs until
+// SIGINT or SIGTERM.
 func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementResolver) error {
+	return RunWithEntitlementsContext(context.Background(), cfg, resolver)
+}
+
+// RunWithEntitlementsContext is RunWithEntitlements that also stops when ctx
+// is done. It returns after the gRPC and admin servers have stopped and the
+// background loops have exited. Cancelling ctx stops a running kernel; it
+// does not interrupt boot.
+func RunWithEntitlementsContext(ctx context.Context, cfg *config.Config, resolver *licensing.EntitlementResolver) error {
 	if cfg == nil {
 		cfg = config.Load()
 	}
@@ -374,9 +386,13 @@ func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementReso
 	policySource := policySourceFromEnv(cfg.SafetyPolicyPath)
 	loader := newPolicyLoader(cfg, policySource, resolver)
 	defer loader.Close()
+	scanners, scannerDigest := loadOutputScannersWithDigest()
 	policy, invariants, snapshot, customBundleCount, err := loader.Load(context.Background())
 	if err != nil {
 		return fmt.Errorf("load safety policy: %w", err)
+	}
+	if err := ValidatePolicyCandidate(applyKernelInvariants(policy, invariants), scanners); err != nil {
+		return fmt.Errorf("load safety policy: %w: %w", errInvalidPolicyCandidate, err)
 	}
 
 	var natsBus *bus.NatsBus
@@ -397,7 +413,7 @@ func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementReso
 		return fmt.Errorf("listen %s: %w", cfg.SafetyKernelAddr, err)
 	}
 
-	serverCreds, err := serverTransportCredentials(context.Background())
+	serverCreds, err := serverTransportCredentials(ctx)
 	if err != nil {
 		return err
 	}
@@ -413,7 +429,6 @@ func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementReso
 	}
 	tagRegistry := NewTagDeriverRegistry()
 	registerBuiltinTagDerivers(tagRegistry)
-	scanners, scannerDigest := loadOutputScannersWithDigest()
 
 	srv := &server{
 		cacheTTL:           parseDurationEnv(envDecisionCacheTTL),
@@ -469,6 +484,7 @@ func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementReso
 	// Gate denials share the shadow audit publisher; without one they are
 	// only logged, and boot does not fail on that.
 	auditSender, auditSenderErr := chooseShadowAuditSender(natsBus)
+	srv.policyAuditSender = actionGateAuditSender(auditSender, auditSenderErr)
 	if err := wireActionGatePipeline(srv, actionGateAuditSender(auditSender, auditSenderErr)); err != nil {
 		return fmt.Errorf("wire action gate pipeline: %w", err)
 	}
@@ -558,12 +574,18 @@ func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementReso
 
 	slog.Info("safety-kernel: listening", "addr", cfg.SafetyKernelAddr)
 
-	// Graceful shutdown: on SIGINT/SIGTERM, drain in-flight RPCs then stop.
-	sigCtx, sigStop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	// Graceful shutdown: on SIGINT/SIGTERM or ctx done, drain in-flight RPCs then stop.
+	sigCtx, sigStop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer sigStop()
+	// stopCtx also wakes the shutdown when Serve fails on its own, without
+	// unregistering the signal handler before the drain ends.
+	stopCtx, stopNow := context.WithCancel(sigCtx)
+	defer stopNow()
+	shutdownDone := make(chan struct{})
 
 	go func() {
-		<-sigCtx.Done()
+		defer close(shutdownDone)
+		<-stopCtx.Done()
 		slog.Info("safety-kernel: shutting down gracefully")
 
 		const shutdownTimeout = 15 * time.Second
@@ -604,9 +626,14 @@ func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementReso
 			slog.Warn("safety-kernel: forcing gRPC stop after tracer flush")
 			grpcServer.Stop()
 		}
+		if err := adminSrv.Shutdown(shutdownCtx); err != nil {
+			slog.Warn("safety-kernel: admin server shutdown returned error", "error", err)
+		}
 	}()
 
 	serveErr := grpcServer.Serve(lis)
+	stopNow()
+	<-shutdownDone
 	lifecycleCancel()
 	wg.Wait()
 	if serveErr != nil {
@@ -1602,29 +1629,29 @@ func (s *server) reloadPolicy(ctx context.Context, loader *policyLoader, trigger
 	}
 
 	policy, invariants, snapshot, customBundleCount, err := loader.Load(ctx)
-	if err == nil {
-		// Install derivers before the identity comparison and decision-cache clear.
-		s.reloadTagDerivers(ctx, loader.configSvc)
-		snapshot, err = s.policyIdentity(snapshot, policy, invariants)
-	}
 	if err != nil {
-		if ctx.Err() != nil {
-			return err
-		}
-		slog.Error("safety-kernel: policy reload failed", "err", err, "trigger", trigger)
-		return err
+		return s.policyReloadError(ctx, trigger, err)
+	}
+	entries, deriverDigest := s.candidateTagDerivers(ctx, loader.configSvc)
+	snapshot, err = s.policyIdentityWithDerivers(snapshot, policy, invariants, deriverDigest)
+	if err != nil {
+		return s.policyReloadError(ctx, trigger, err)
 	}
 	s.mu.RLock()
 	current := s.snapshot
 	s.mu.RUnlock()
 	if snapshot != "" && snapshot != current {
+		if err := ValidatePolicyCandidate(applyKernelInvariants(policy, invariants), s.scanners); err != nil {
+			return s.policyReloadError(ctx, trigger, fmt.Errorf("%w: %w", errInvalidPolicyCandidate, err))
+		}
+		s.applyTagDerivers(entries, deriverDigest)
 		if err := s.setPolicyWithInvariants(ctx, policy, invariants, snapshot, customBundleCount); err != nil {
 			slog.Error("safety-kernel: setPolicyWithInvariants failed", "err", err, "trigger", trigger)
 			return err
 		}
 		slog.Info("safety-kernel: policy snapshot updated", "snapshot", snapshot, "trigger", trigger)
 	}
-
+	s.lastCandidateRejection = ""
 	return nil
 }
 
@@ -1912,12 +1939,7 @@ func (l *policyLoader) loadFragments(ctx context.Context) (*config.SafetyPolicy,
 		}
 		policy, err := config.ParseSafetyPolicy([]byte(content))
 		if err != nil {
-			slog.Error("skipping malformed policy fragment",
-				"key", key,
-				"error", err,
-			)
-			skippedCount++
-			continue
+			return nil, nil, customBundleCount, fmt.Errorf("%w: bundle %q: %w", errInvalidPolicyCandidate, key, stablePolicyParseError(err))
 		}
 		if key == kernelInvariantsBundleKey {
 			// Hold invariants aside; setPolicyWithBundleCount applies
@@ -2030,6 +2052,10 @@ func combineSnapshots(base, extra string) string {
 }
 
 func (s *server) policyIdentity(base string, policy, invariants *config.SafetyPolicy) (string, error) {
+	return s.policyIdentityWithDerivers(base, policy, invariants, s.tagDeriverDigest)
+}
+
+func (s *server) policyIdentityWithDerivers(base string, policy, invariants *config.SafetyPolicy, deriverDigest string) (string, error) {
 	if policy == nil && invariants == nil {
 		return "", nil
 	}
@@ -2052,7 +2078,7 @@ func (s *server) policyIdentity(base string, policy, invariants *config.SafetyPo
 		Scanners   string          `json:"scanners"`
 		Derivers   string          `json:"derivers"`
 	}{Version: 1, Policy: withoutVersion(policy), Invariants: withoutVersion(invariants),
-		Scanners: s.scannerDigest, Derivers: s.tagDeriverDigest}
+		Scanners: s.scannerDigest, Derivers: deriverDigest}
 	data, err := json.Marshal(value)
 	if err != nil {
 		return "", fmt.Errorf("marshal effective policy: %w", err)
