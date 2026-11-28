@@ -296,8 +296,11 @@ func requireNoTrace(t *testing.T, client redis.UniversalClient, marker string) {
 	}
 }
 
+// TestRetentionProofDIC06 keeps shared indexes alive with a later append while
+// the record expires. An unfiltered query removes its primary index member;
+// another append after the wall-clock cutoff trims its remaining verdict member.
 func TestRetentionProofDIC06(t *testing.T) {
-	t.Setenv("CORDUM_DECISION_LOG_TTL_SECONDS", "1")
+	t.Setenv("CORDUM_DECISION_LOG_TTL_SECONDS", "3")
 	mr, client, marker := newProofRedis(t)
 	ctx := context.Background()
 	s := NewRedisDecisionLogStoreFromClient(client)
@@ -317,19 +320,34 @@ func TestRetentionProofDIC06(t *testing.T) {
 	}
 	requireTrace(t, client, marker, "gov:dec:tenant-dic06:rec:",
 		"gov:dec:tenant-dic06:idx:rule:", "gov:dec:tenant-dic06:idx:agent:", "gov:dec:tenant-dic06:idx:topic:")
-	expireJustPast(t, mr, client, time.Second, recordID, "gov:dec:tenant-dic06:rec:", "gov:dec:tenant-dic06:idx:t:",
+	families := []string{"gov:dec:tenant-dic06:rec:", "gov:dec:tenant-dic06:idx:t:",
 		"gov:dec:tenant-dic06:idx:rule:", "gov:dec:tenant-dic06:idx:agent:", "gov:dec:tenant-dic06:idx:topic:",
-		"gov:dec:tenant-dic06:idx:verdict:deny:")
-	// The index trim cutoff reads the wall clock, not miniredis time.
-	time.Sleep(time.Until(time.UnixMilli(record.Timestamp).Add(time.Second + 50*time.Millisecond)))
-	if err := s.AppendDecision(ctx, model.DecisionLogRecord{
+		"gov:dec:tenant-dic06:idx:verdict:deny:"}
+	requireTrace(t, client, recordID, families...)
+	mr.FastForward(2 * time.Second)
+	requireTrace(t, client, recordID, families...)
+	later := model.DecisionLogRecord{
 		Tenant: tenant, JobID: "job-later", RuleID: "rule-later", AgentID: "agent-later",
 		Topic: "job.later", Verdict: model.SafetyDeny,
-	}); err != nil {
+	}
+	if err := s.AppendDecision(ctx, later); err != nil {
 		t.Fatalf("later AppendDecision: %v", err)
 	}
+	requireTrace(t, client, recordID, "gov:dec:tenant-dic06:rec:", "gov:dec:tenant-dic06:idx:t:", "gov:dec:tenant-dic06:idx:verdict:deny:")
+	mr.FastForward(2 * time.Second)
+	requireNoFamily(t, client, recordID, "gov:dec:tenant-dic06:rec:", "gov:dec:tenant-dic06:idx:rule:",
+		"gov:dec:tenant-dic06:idx:agent:", "gov:dec:tenant-dic06:idx:topic:")
+	requireTrace(t, client, recordID, "gov:dec:tenant-dic06:idx:t:", "gov:dec:tenant-dic06:idx:verdict:deny:")
 	if _, err := s.QueryDecisions(ctx, model.DecisionQuery{Tenant: tenant}); err != nil {
 		t.Fatalf("unfiltered QueryDecisions: %v", err)
+	}
+	requireNoFamily(t, client, recordID, "gov:dec:tenant-dic06:idx:t:")
+	requireTrace(t, client, recordID, "gov:dec:tenant-dic06:idx:verdict:deny:")
+	// The index trim cutoff reads the wall clock, not miniredis time.
+	time.Sleep(time.Until(time.UnixMilli(record.Timestamp).Add(3*time.Second + 50*time.Millisecond)))
+	later.JobID = "job-later-2"
+	if err := s.AppendDecision(ctx, later); err != nil {
+		t.Fatalf("second later AppendDecision: %v", err)
 	}
 	requireNoTrace(t, client, marker)
 	requireNoTrace(t, client, recordID)
