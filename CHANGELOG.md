@@ -12,6 +12,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Job approvals compare the full policy identity, including policy bundles,
+  when checking for drift. Pending approvals re-check current policy after
+  drift, and approved jobs re-check it at dispatch: a current deny stops the
+  job, and an approval satisfies an approval requirement only under the same
+  policy identity. Upgrade: existing approvals are re-checked at their next
+  dispatch; if the policy changed and still requires approval, the job returns
+  to approval. No configuration changes are required (M1-R09B).
+
 - Audit: the NATS audit consumer logs a SIEM export failure and counts it in
   `cordum_audit_events_dropped_total{reason="export_failed"}`. The bus acks the
   message, so a failed export is not retried (task-02211eed).
