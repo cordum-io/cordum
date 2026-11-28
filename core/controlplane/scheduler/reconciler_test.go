@@ -582,6 +582,103 @@ func TestReconcilerSetsFailureReasonOnDeadlineExpiry(t *testing.T) {
 	}
 }
 
+type deadlineExtensionStore struct {
+	*infraStore.RedisJobStore
+	extendTo time.Time
+	swept    []JobRecord
+}
+
+func (s *deadlineExtensionStore) ListExpiredDeadlines(ctx context.Context, nowUnix, limit int64) ([]JobRecord, error) {
+	records, err := s.RedisJobStore.ListExpiredDeadlines(ctx, nowUnix, limit)
+	if err != nil {
+		return nil, err
+	}
+	s.swept = records
+	for _, rec := range records {
+		if err := s.SetDeadline(ctx, rec.ID, s.extendTo); err != nil {
+			return nil, err
+		}
+	}
+	return records, nil
+}
+
+func newExpiredDeadlineStore(t *testing.T, jobID string, now time.Time) *infraStore.RedisJobStore {
+	t.Helper()
+	js := newTenantSlotTestStore(t)
+	ctx := context.Background()
+	if err := js.SetState(ctx, jobID, JobStateRunning); err != nil {
+		t.Fatal(err)
+	}
+	if err := js.SetDeadline(ctx, jobID, now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	return js
+}
+
+func TestReconcilerSkipsConcurrentlyExtendedDeadline(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	const jobID = "extended-deadline"
+	js := newExpiredDeadlineStore(t, jobID, now)
+	s := &deadlineExtensionStore{RedisJobStore: js, extendTo: now.Add(time.Hour)}
+	rec := NewReconciler(s, time.Hour, time.Hour, time.Second)
+	rec.handleDeadlineExpirations(ctx, now)
+	if len(s.swept) != 1 || s.swept[0].ID != jobID || s.swept[0].DeadlineUnix != now.Add(-time.Minute).UnixMicro() {
+		t.Fatalf("expected the original expired score in the sweep, got %+v", s.swept)
+	}
+	if state, err := js.GetState(ctx, jobID); err != nil || state != JobStateRunning {
+		t.Fatalf("extended job state = %s, %v; want RUNNING, nil", state, err)
+	}
+	if score, err := js.Client().ZScore(ctx, "job:deadline", jobID).Result(); err != nil || score != float64(s.extendTo.UnixMicro()) {
+		t.Fatalf("extended deadline score = %v, %v; want %d, nil", score, err, s.extendTo.UnixMicro())
+	}
+}
+
+func TestReconcilerTimesOutUnchangedDeadline(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	const jobID = "expired-deadline"
+	js := newExpiredDeadlineStore(t, jobID, now)
+	rec := NewReconciler(js, time.Hour, time.Hour, time.Second)
+	rec.handleDeadlineExpirations(ctx, now)
+	if state, err := js.GetState(ctx, jobID); err != nil || state != JobStateTimeout {
+		t.Fatalf("expired job state = %s, %v; want TIMEOUT, nil", state, err)
+	}
+	if reason, err := js.GetFailureReason(ctx, jobID); err != nil || reason != "timeout: deadline expired" {
+		t.Fatalf("failure reason = %q, %v; want deadline expiry, nil", reason, err)
+	}
+	if count, err := js.Client().ZCard(ctx, "job:deadline").Result(); err != nil || count != 0 {
+		t.Fatalf("terminal deadline index size = %d, %v; want 0, nil", count, err)
+	}
+}
+
+type deadlineCheckErrorStore struct {
+	*fakeReconcileStore
+	err error
+}
+
+func (s *deadlineCheckErrorStore) DeadlineUnchanged(context.Context, string, int64) (bool, error) {
+	return s.err == nil, s.err
+}
+
+func TestReconcilerRetriesDeadlineAfterRevalidationError(t *testing.T) {
+	now := time.Now()
+	const jobID = "deadline-read-error"
+	s := &deadlineCheckErrorStore{fakeReconcileStore: newFakeReconcileStore(), err: errors.New("deadline read failed")}
+	s.states[jobID] = JobStateRunning
+	s.dead[jobID] = now.Add(-time.Minute).Unix()
+	rec := NewReconciler(s, time.Hour, time.Hour, time.Second)
+	rec.handleDeadlineExpirations(context.Background(), now)
+	if s.states[jobID] != JobStateRunning || s.failureReasons[jobID] != "" {
+		t.Fatalf("failed revalidation changed job: state=%s reason=%q", s.states[jobID], s.failureReasons[jobID])
+	}
+	s.err = nil
+	rec.handleDeadlineExpirations(context.Background(), now)
+	if s.states[jobID] != JobStateTimeout || s.failureReasons[jobID] != "timeout: deadline expired" {
+		t.Fatalf("retry did not expire job: state=%s reason=%q", s.states[jobID], s.failureReasons[jobID])
+	}
+}
+
 func TestReconcilerTracksApprovalExpiryMetricsOnTimeout(t *testing.T) {
 	store := newFakeReconcileStore()
 	store.states["approval-timeout"] = JobStateApproval
@@ -869,5 +966,32 @@ func TestReconcilerSingleTickPerTTLWindow(t *testing.T) {
 	}
 	if token == "" {
 		t.Fatal("expected lock to be available after TTL expiry")
+	}
+}
+
+// The tick's optional sweep must reach the production store.
+var _ jobIndexSweeper = (*infraStore.RedisJobStore)(nil)
+
+type sweepRecordingStore struct {
+	*fakeReconcileStore
+	sweeps []time.Time
+}
+
+func (s *sweepRecordingStore) SweepExpiredJobIndexes(_ context.Context, now time.Time) (int64, error) {
+	s.sweeps = append(s.sweeps, now)
+	return 0, nil
+}
+
+func TestReconcilerTickSweepsExpiredJobIndexes(t *testing.T) {
+	store := &sweepRecordingStore{fakeReconcileStore: newFakeReconcileStore()}
+	reconciler := NewReconciler(store, time.Minute, time.Minute, time.Hour)
+	before := time.Now()
+	reconciler.tick(context.Background())
+	after := time.Now()
+	if len(store.sweeps) != 1 {
+		t.Fatalf("sweeps per tick = %d; want 1", len(store.sweeps))
+	}
+	if now := store.sweeps[0]; now.Before(before) || now.After(after) {
+		t.Fatalf("sweep now = %s; want between %s and %s", now, before, after)
 	}
 }
