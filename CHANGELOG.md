@@ -290,6 +290,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Breaking changes
 
+- Input policy: `require_human` thresholds (`min_severity_for_deny`,
+  `min_confidence_for_deny` and `downgrade_when_prompt_only`) apply only to input
+  rules marked `reviewable: true`. Unmarked input deny rules, including kernel
+  invariant input rules, stay `DENY`. Before upgrading, set `reviewable: true`
+  on each input deny rule that should send ambiguous matches to approval
+  (task-21842f05).
+
 - Policy decisions: a request rejected by a kernel invariant, policy deny rule,
   tenant MCP deny, effective-config deny or input-rule deny is denied even when
   an action gate or a rule asks for human approval. A matching non-velocity deny
