@@ -128,6 +128,7 @@ func TestShouldDowngradeDenyToRequireHuman_FalsePositiveScenarios(t *testing.T) 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			tc.rule.reviewable = true
 			got := shouldDowngradeDenyToRequireHuman(tc.rule, tc.findings, nil /* prompt-only */, threshold)
 			if got != tc.want {
 				// Per Yaron senior-QA directive msg-82043ff6 + governor msg-c42abf9c §4:
@@ -160,7 +161,7 @@ func TestShouldDowngradeDenyToRequireHuman_HighSeverityActionBoundStaysDeny(t *t
 			Type: "file",
 		},
 	}
-	rule := compiledInputRule{id: "scanner_secret_path_leak", decision: "deny", severity: "high"}
+	rule := compiledInputRule{id: "scanner_secret_path_leak", decision: "deny", severity: "high", reviewable: true}
 	findings := []outputFinding{{
 		Type:       "secret_path_leak",
 		Severity:   "high",
@@ -184,7 +185,7 @@ func TestShouldDowngradeDenyToRequireHuman_ZeroThresholdPreservesLegacy(t *testi
 	t.Parallel()
 
 	zero := config.RequireHumanThreshold{}
-	rule := compiledInputRule{id: "scanner_secret_path_leak", decision: "deny", severity: "low"}
+	rule := compiledInputRule{id: "scanner_secret_path_leak", decision: "deny", severity: "low", reviewable: true}
 	findings := []outputFinding{{
 		Type:       "secret_path_mention",
 		Severity:   "low",
@@ -207,7 +208,7 @@ func TestShouldDowngradeDenyToRequireHuman_RuleSeverityFloor(t *testing.T) {
 	t.Parallel()
 
 	threshold := config.RequireHumanThreshold{MinSeverityForDeny: "high"}
-	rule := compiledInputRule{id: "scanner_x", decision: "deny", severity: "low"}
+	rule := compiledInputRule{id: "scanner_x", decision: "deny", severity: "low", reviewable: true}
 	findings := []outputFinding{{
 		Type:       "x",
 		Severity:   "high", // finding alone would not trigger downgrade

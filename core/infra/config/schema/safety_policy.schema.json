@@ -128,6 +128,7 @@
           "type": "string",
           "enum": ["deny", "require_approval", "require-approval", "require_human"]
         },
+        "reviewable": {"type": "boolean"},
         "reason": {"type": "string"}
       }
     },
@@ -199,7 +200,7 @@
     "requireHumanThreshold": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Downgrades a matched input-rule deny to REQUIRE_HUMAN. Zero values keep the legacy deny.",
+      "description": "Downgrades a matched input-rule deny to REQUIRE_HUMAN only when the rule is marked reviewable. Zero values disable each downgrade condition.",
       "properties": {
         "min_severity_for_deny": {
           "type": "string",
