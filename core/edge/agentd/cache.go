@@ -2,6 +2,7 @@ package agentd
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -197,9 +198,18 @@ func safeAllowCacheKey(req SafeAllowCacheRequest) string {
 		strings.Join(tags, ","),
 		strings.ToLower(strings.TrimSpace(req.Labels["command.class"])),
 		strings.ToLower(strings.TrimSpace(req.Labels["command.family"])),
-		strings.TrimSpace(req.ActionHash),
-		strings.TrimSpace(req.InputHash),
 	)
+	labelKeys := make([]string, 0, len(req.Labels))
+	for key := range req.Labels {
+		if strings.HasPrefix(key, "artifact.") || strings.HasPrefix(key, "kube.") {
+			labelKeys = append(labelKeys, key)
+		}
+	}
+	sort.Strings(labelKeys)
+	for _, key := range labelKeys {
+		parts = append(parts, strconv.Quote(key)+"="+strconv.Quote(req.Labels[key]))
+	}
+	parts = append(parts, strings.TrimSpace(req.ActionHash), strings.TrimSpace(req.InputHash))
 	return strings.Join(parts, "\x00")
 }
 

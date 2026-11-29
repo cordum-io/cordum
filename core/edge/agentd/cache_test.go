@@ -94,6 +94,50 @@ func TestSafeAllowCacheKey_DistinctPerJobSnapshot(t *testing.T) {
 	}
 }
 
+func TestSafeAllowCacheKeyArtifactAndKubeLabels(t *testing.T) {
+	t.Parallel()
+	req := safeAllowCacheTestRequest()
+	for _, key := range []string{"artifact.binding", "artifact.unbound_reason", "artifact.digest", "kube.context", "kube.namespace", "artifact.x"} {
+		t.Run(key, func(t *testing.T) {
+			first := mutateSafeAllowCacheRequest(req, func(v *SafeAllowCacheRequest) { v.Labels[key] = "first" })
+			second := mutateSafeAllowCacheRequest(first, func(v *SafeAllowCacheRequest) { v.Labels[key] = "second" })
+			if safeAllowCacheKey(first) == safeAllowCacheKey(second) {
+				t.Fatal("different label values produced equal keys")
+			}
+		})
+	}
+	t.Run("label encoding", func(t *testing.T) {
+		first := mutateSafeAllowCacheRequest(req, func(v *SafeAllowCacheRequest) { v.Labels["artifact.digest"] = "a\x00kube.context=b" })
+		second := mutateSafeAllowCacheRequest(req, func(v *SafeAllowCacheRequest) {
+			v.Labels["artifact.digest"], v.Labels["kube.context"] = "a", "b"
+		})
+		if safeAllowCacheKey(first) == safeAllowCacheKey(second) {
+			t.Fatal("a label value encoded as two label pairs")
+		}
+		ordered := mutateSafeAllowCacheRequest(req, func(v *SafeAllowCacheRequest) {
+			v.Labels["kube.context"], v.Labels["artifact.digest"] = "b", "a"
+			v.Labels["unrelated"] = "ignored"
+		})
+		if safeAllowCacheKey(second) != safeAllowCacheKey(ordered) {
+			t.Fatal("map order or an unrelated label changed the key")
+		}
+	})
+	t.Run("cache lookup", func(t *testing.T) {
+		cache := NewSafeAllowCache(SafeAllowCacheConfig{Enabled: true}, nil)
+		req.Labels["kube.context"] = "first"
+		if !cache.Put(req, safeAllowCacheTestResponse()) {
+			t.Fatal("Put rejected a safe allow")
+		}
+		if _, ok := cache.Get(req); !ok {
+			t.Fatal("identical request missed")
+		}
+		req.Labels["kube.context"] = "second"
+		if _, ok := cache.Get(req); ok {
+			t.Fatal("different kube.context hit the cache")
+		}
+	})
+}
+
 func TestSafeAllowCacheTTLEvictionAndDisable(t *testing.T) {
 	t.Parallel()
 
