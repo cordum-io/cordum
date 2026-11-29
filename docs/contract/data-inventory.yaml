@@ -417,6 +417,7 @@ not_tenant_data:
   - {path: core/controlplane/gateway/packs/constants.go, patterns: ['cordum:cache:marketplace'], reason: 'Global marketplace catalog cache; no tenant content'}
   - {path: core/controlplane/gateway/policybundles/audit.go, patterns: ['api_key:{key}'], reason: 'identity_source label recorded in policy audit entries, not a Redis key'}
   - {path: core/controlplane/gateway/policybundles/rules.go, patterns: ['legacy:{rule}'], reason: 'Generated rule id inside policy bundle documents, not a Redis key'}
+  - {path: core/controlplane/safetykernel/kernel.go, patterns: ['composition-v2:{snapshot}:{hash}'], reason: 'In-process decision-cache map key (server.cache) built only by cacheKeyForRequest from the policy snapshot and a SHA-256 of the canonical request; never written to Redis or any other store'}
   - {path: core/controlplane/safetykernel/output_resource.go, patterns: ['sha256:{digest}'], reason: 'Digest string prefix, not a Redis key'}
   - {path: core/controlplane/safetykernel/policy_signature_report.go, patterns: ['cordum:safety:policy_signature:{instance}'], reason: 'Per-instance policy signature report (sources, key count, mode); no tenant data'}
   - {path: core/controlplane/scheduler/engine.go, patterns: ['cordum:scheduler:input_fail_open_total'], reason: 'Global counter of safety fail-open decisions; no tenant data'}
