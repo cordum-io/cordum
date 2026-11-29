@@ -322,6 +322,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Breaking changes
 
+- `PUT /api/v1/policy/shadows/{id}` uses the same candidate validation as
+  bundle PUT. Content that parses but fails validation, such as an invalid
+  or unsafe pattern, now returns 400 `POLICY_VALIDATION_FAILED` and stores
+  nothing. Shadows stored earlier are not re-validated. No configuration
+  needs review (task-f7d6c906).
+
 - Safety Kernel output and content scanning: a scan whose finding limit (10
   per pattern, 32 per scanner, 32 per rule) drops matches now reports itself
   as saturated and adds a high-severity `scan_saturated` finding. An output
