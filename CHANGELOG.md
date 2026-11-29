@@ -322,6 +322,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Breaking changes
 
+- Approval decisions require a writable policy audit log (config-service Redis).
+  Rejecting a job returns 500 and leaves it awaiting approval if its audit entry
+  cannot be stored. Edge approve and reject store a policy audit entry with
+  resource_type `edge_approval`, listed by `GET /api/v1/policy/audit`, before the
+  decision takes effect; if storage fails, the call returns 500 and the approval
+  stays pending and unclaimable. Operators should watch the
+  "policy audit entry not persisted" ERROR log. No configuration change is
+  needed (task-698412c9).
+
 - Safety Kernel output and content scanning: a scan whose finding limit (10
   per pattern, 32 per scanner, 32 per rule) drops matches now reports itself
   as saturated and adds a high-severity `scan_saturated` finding. An output
