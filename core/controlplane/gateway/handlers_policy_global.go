@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -14,7 +16,6 @@ import (
 	"github.com/cordum/cordum/core/controlplane/gateway/auth"
 	"github.com/cordum/cordum/core/controlplane/gateway/packs"
 	"github.com/cordum/cordum/core/controlplane/gateway/policybundles"
-	"github.com/cordum/cordum/core/infra/config"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -133,8 +134,13 @@ func (s *server) handlePutPolicyGlobal(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, "sections map required")
 		return
 	}
-	// Validate every requested section name + parse its content.
-	for name, section := range body.Sections {
+	// Validate all sections in bundle-id order before reading or signing a write.
+	names := slices.SortedFunc(maps.Keys(body.Sections), func(a, b string) int {
+		return strings.Compare(globalSectionBundleKey(a), globalSectionBundleKey(b))
+	})
+	var problems []error
+	for _, name := range names {
+		section := body.Sections[name]
 		if globalSectionBundleKey(name) == "" {
 			writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, fmt.Sprintf("unknown section %q", name))
 			return
@@ -145,12 +151,13 @@ func (s *server) handlePutPolicyGlobal(w http.ResponseWriter, r *http.Request) {
 			// PUTting `content: ""`. The loop below will delete the bundle.
 			continue
 		}
-		sanitized := policybundles.SanitizePolicyBundleYAML(content)
-		if _, err := config.ParseSafetyPolicy([]byte(sanitized)); err != nil {
-			writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed,
-				fmt.Sprintf("invalid policy content in section %q: %v", name, err))
-			return
+		if err := validatePolicyBundleCandidate(globalSectionBundleKey(name), content); err != nil {
+			problems = append(problems, fmt.Errorf("invalid policy content in section %q: %w", name, err))
 		}
+	}
+	if err := errors.Join(problems...); err != nil {
+		writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, err.Error())
+		return
 	}
 
 	// Read-modify-write of the policy config doc. commitPolicyBundles stores
