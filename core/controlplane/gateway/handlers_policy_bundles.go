@@ -1447,6 +1447,12 @@ func (s *server) appendPolicyAudit(ctx context.Context, entry policybundles.Poli
 // request context. The SIEM fan-out runs only after the commit; the caller
 // publishes the config change after a nil return, as other policy writers do.
 func (s *server) commitPolicyWithAudit(ctx context.Context, apply func(doc *configsvc.Document) error, entry policybundles.PolicyAuditEntry) error {
+	return s.commitConfigWithPolicyAudit(ctx, configsvc.Scope(packs.PolicyConfigScope), packs.PolicyConfigID, apply, entry)
+}
+
+// commitConfigWithPolicyAudit atomically stores the target document and audit.
+// The target must share the policy write-audit document's Redis Cluster slot.
+func (s *server) commitConfigWithPolicyAudit(ctx context.Context, scope configsvc.Scope, id string, apply func(doc *configsvc.Document) error, entry policybundles.PolicyAuditEntry) error {
 	entry = normalizePolicyAuditEntry(entry)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), policyAuditTimeout)
 	defer cancel()
@@ -1462,7 +1468,7 @@ func (s *server) commitPolicyWithAudit(ctx context.Context, apply func(doc *conf
 	}
 	var err error
 	for range policyAuditAttempts {
-		policyDoc, policyErr := getOrNew(configsvc.Scope(packs.PolicyConfigScope), packs.PolicyConfigID)
+		policyDoc, policyErr := getOrNew(scope, id)
 		auditDoc, auditErr := getOrNew(configsvc.Scope(policybundles.PolicyAuditScope), policybundles.PolicyWriteAuditID)
 		if err = errors.Join(policyErr, auditErr); err != nil {
 			break
@@ -1506,6 +1512,18 @@ func policyRevision(doc *configsvc.Document) int64 {
 // readRevision (0 when it found no document): that returns errPolicyChanged
 // and stores nothing.
 func (s *server) commitPolicyBundles(ctx context.Context, readRevision int64, bundles map[string]any, entry policybundles.PolicyAuditEntry) error {
+	if policyChangeApprovalRequired() {
+		current, doc, err := s.loadPolicyBundlesWithDoc(ctx)
+		if err != nil {
+			return err
+		}
+		if policyRevision(doc) != readRevision {
+			return errPolicyChanged
+		}
+		if policyChangeSensitive(current, bundles) {
+			return s.proposePolicyChange(ctx, readRevision, bundles, entry)
+		}
+	}
 	return s.commitPolicyWithAudit(ctx, func(doc *configsvc.Document) error {
 		if doc.Revision != readRevision {
 			return errPolicyChanged
@@ -1518,9 +1536,16 @@ func (s *server) commitPolicyBundles(ctx context.Context, readRevision int64, bu
 	}, entry)
 }
 
-// writePolicyCommitError answers a failed commitPolicyBundles: 409 when the
-// policy changed during the write, 500 for anything else.
+// writePolicyCommitError answers a pending change with 202, a conflicting
+// policy write with 409, and other failures with 500.
 func writePolicyCommitError(w http.ResponseWriter, r *http.Request, op string, err error) {
+	var pending *policyChangePendingError
+	if errors.As(err, &pending) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		writeJSON(w, map[string]string{"status": "pending_approval", "change_id": pending.ChangeID})
+		return
+	}
 	if errors.Is(err, errPolicyChanged) {
 		writeJSONError(w, http.StatusConflict, errorCodePolicyVersionConflict, "policy changed during the write; retry")
 		return
