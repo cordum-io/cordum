@@ -24,19 +24,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   is cancelled, so gateway tests stop the in-process kernels they start
   (task-1e40998f).
 
-- Safety Kernel: reject the whole policy candidate instead of skipping malformed
-  bundles or input/output rules with invalid decisions, unsafe or uncompilable
-  patterns, invalid scopes, or unknown scanners/detectors. Startup fails on an
-  invalid candidate; reload retains the last known-good policy and records
-  `cordum_safety_policy_candidate_rejected_total` and a `safety.policy_change`
-  audit event with decision `rejected` (once while the rejection is unchanged).
-  Before upgrading, review policy configuration behind
-  `skipping malformed policy fragment`, `skipping input rule`,
-  `skipping output rule`, rejected-pattern,
-  and unknown-scanner warnings: those errors now prevent startup. Bundles over
-  the plan's bundle limit remain skipped and logged as
-  `custom policy bundle skipped by tier limit` (task-38e28b7b).
-
 - Edge sessions: an idempotent replay of `POST /api/v1/edge/sessions` reports `session.assurance_state` from the session's current facts, as get and list do, so a session that has ended or whose heartbeat has lapsed replays as `stale` (task-bb5151fe).
 
 - Audit: the NATS audit consumer logs a SIEM export failure and counts it in
@@ -347,6 +334,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   once, so the first reconciler sweep invalidates every job approval pending at
   upgrade. Decide pending approvals before upgrading, or expect resubmissions
   (task-87c1aae1).
+
+- Safety Kernel: reject the whole policy candidate instead of skipping malformed
+  bundles or input/output rules with invalid decisions, unsafe or uncompilable
+  patterns, invalid scopes, or unknown scanners/detectors. Startup fails on an
+  invalid candidate; reload retains the last known-good policy and records
+  `cordum_safety_policy_candidate_rejected_total` and a `safety.policy_change`
+  audit event with decision `rejected` (once while the rejection is unchanged).
+  Before upgrading, review policy configuration behind
+  `skipping malformed policy fragment`, `skipping input rule`,
+  `skipping output rule`, rejected-pattern,
+  and unknown-scanner warnings: those errors now prevent startup. Bundles over
+  the plan's bundle limit remain skipped and logged as
+  `custom policy bundle skipped by tier limit` (task-38e28b7b).
 
 - Policy publish, bundle PUT and global policy PUT now reject candidates with
   invalid input/output decisions, unsafe or uncompilable patterns, or invalid
@@ -682,6 +682,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   `DeleteContext`, `PutResult` and `GetResult`) keep a caller's context
   deadline, whether longer or shorter than 2s, and apply their 2s default
   only to a context without a deadline (task-46ad2f61).
+- Docs: the Safety Kernel reload section and MCP policy-bundle tool page now describe whole-candidate policy validation and the last known-good policy on a rejected reload (task-eb096e08).
+
 - Docs: Edge overview, Claude Code, CLI and runbook outage statements now follow
   the failure and partition behavior contract's measured hook and Gateway probes.
   The P0 decision table is labeled design intent; agentd Gateway-outage handling
