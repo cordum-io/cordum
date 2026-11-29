@@ -37,6 +37,7 @@ var storeKeyManifest = []storeKeyEntry{
 	{"edge:shadow:exception:{exception}", "core/edge/shadow", "tenant-in-value", "TestTenantIsolationShadowExceptionReadOnly"},
 	{"edge:shadow:exception:tenant:{tenant}", "core/edge/shadow", "tenant-in-key", "TestTenantIsolationShadowIndexes"},
 	{"edge:shadow:index:exception:{exception}", "core/edge/shadow", "global-id", "TestTenantIsolationShadowIndexes"},
+	{"edge:shadow:finding-index:{hash}", "core/edge/shadow", "tenant-in-key", "TestStaleCleanupKeepsOtherTenantSharedMembers"},
 	{"edge:rt:nonce:{tenant_hash}:{collector_hash}", "core/edge/runtimeingest", "tenant-in-key", "TestTenantIsolationRuntimeReplayNonce"},
 	// Not store keys; install-level outputs classified beside the audit keys:
 	// - SIEM sink: one exporter per install receives every tenant's events, each
