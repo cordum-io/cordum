@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+- Typed `core/k8sapply` v1 proposal validation and canonical grant-action parameters; executes nothing and is not yet used by any service.
+
 - Add a qualification pin manifest schema, writer, validator, and image-digest comparison library; no qualification was run.
 
 - Decision-log index keys expire with `CORDUM_DECISION_LOG_TTL_SECONDS`, refreshed

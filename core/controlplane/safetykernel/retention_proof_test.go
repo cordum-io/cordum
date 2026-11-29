@@ -71,7 +71,7 @@ func TestRetentionProofDIC48Velocity(t *testing.T) {
 // snapshot history cordum:safety:snapshots keeps the newest snapshotHistoryMax
 // (10) entries, so 10 newer snapshots push the marker out while the list stays.
 // The in-memory copy, server.snapshots (the ListSnapshots fallback), keeps the
-// same 10. The writer reaches no export.
+// same 10, and its backing array keeps no dropped id. The writer reaches no export.
 func TestRetentionProofDIC08(t *testing.T) {
 	_, client, marker := kernelRetentionFixture(t)
 	ctx := context.Background()
@@ -88,8 +88,8 @@ func TestRetentionProofDIC08(t *testing.T) {
 	if hits := kernelRetentionTrace(t, client, marker); len(hits) != 0 {
 		t.Fatalf("trace remains after cleanup: %v", hits)
 	}
-	if slices.Contains(srv.snapshots, marker) || srv.snapshot == marker {
-		t.Fatalf("in-memory snapshot history still holds the marker: %v", srv.snapshots)
+	if slices.Contains(srv.snapshots[:cap(srv.snapshots)], marker) || srv.snapshot == marker {
+		t.Fatalf("in-memory snapshot history still holds the marker: len=%d cap=%d all=%v", len(srv.snapshots), cap(srv.snapshots), srv.snapshots[:cap(srv.snapshots)])
 	}
 	if n, err := client.LLen(ctx, "cordum:safety:snapshots").Result(); err != nil || n != 10 {
 		t.Fatalf("cordum:safety:snapshots should keep 10 entries: n=%d err=%v", n, err)
