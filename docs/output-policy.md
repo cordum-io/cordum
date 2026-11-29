@@ -251,7 +251,7 @@ Operator remediation:
 
 ## 7. Scanner Pattern Definitions (`config/output_scanners.yaml`)
 
-Cordum ships scanner definitions in `config/output_scanners.yaml`. Safety Kernel loads this file at startup and falls back to built-in scanners if parsing fails.
+Cordum ships scanner definitions in `config/output_scanners.yaml`. Safety Kernel loads this file at startup and falls back to built-in scanners if parsing fails. When scanner names normalize to the same key, the lexically last raw name that compiles is installed. Policy snapshots cover the installed definitions, so keep this file identical on every kernel replica (`TestPolicyIdentityScannerNamePrecedence` and `TestPolicyIdentityScannerTracksInstalledWinner` in `core/controlplane/safetykernel/policy_identity_scanners_test.go`).
 
 ```yaml
 version: v1
@@ -381,7 +381,7 @@ If quarantine is valid and you want to keep the item handled in DLQ workflow:
 | `SAFETY_KERNEL_INSECURE` | scheduler + gateway | Allows insecure transport in non-production/testing scenarios. |
 | `SAFETY_KERNEL_TLS_CERT` | safety kernel server | Server certificate path for TLS listener. |
 | `SAFETY_KERNEL_TLS_KEY` | safety kernel server | Server key path for TLS listener. |
-| `OUTPUT_SCANNERS_PATH` | safety kernel server | Optional path to scanner regex definitions (`config/output_scanners.yaml` by default). |
+| `OUTPUT_SCANNERS_PATH` | safety kernel server | Optional path to scanner regex definitions (`config/output_scanners.yaml` by default); policy snapshots cover installed definitions, so keep the file identical on every kernel replica. |
 | `SAFETY_POLICY_PATH` | safety kernel | Local policy bundle path (includes `output_rules`). |
 | `SAFETY_POLICY_URL` | safety kernel | Remote policy URL (overrides path when set). |
 | `SAFETY_POLICY_URL_ALLOWLIST` | safety kernel | Comma-separated allowed hosts for policy URL fetch. |
