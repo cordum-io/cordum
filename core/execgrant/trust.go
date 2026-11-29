@@ -7,8 +7,12 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/cordum/cordum/core/policysign"
+	pb "github.com/cordum/cordum/core/protocol/pb/v1"
 )
 
 // ErrEmptyTrust means the operator file contains no grant keys. Startup must fail.
@@ -17,21 +21,49 @@ var ErrEmptyTrust = errors.New("execution grant: empty trust file")
 const maxTrustFileBytes = 1 << 20
 
 // TrustFile holds grant trust loaded from one operator-controlled file.
+// It must not be copied after first use.
 type TrustFile struct {
 	path               string
 	maxDelegationDepth int
-	current            *Verifier
+	mu                 sync.Mutex
+	current            atomic.Pointer[Verifier]
 }
 
 // OpenTrustFile reads only path. Lines contain key-id, issuer-id and public-key,
 // separated by whitespace; blank lines and lines starting with # are ignored.
 // Every configuration error returns nil and must be treated as fatal at startup.
 func OpenTrustFile(path string, maxDelegationDepth int) (*TrustFile, error) {
-	v, err := loadTrustFile(path, maxDelegationDepth)
-	if err != nil {
+	f := &TrustFile{path: path, maxDelegationDepth: maxDelegationDepth}
+	if err := f.Reload(); err != nil {
 		return nil, err
 	}
-	return &TrustFile{path: path, maxDelegationDepth: maxDelegationDepth, current: v}, nil
+	return f, nil
+}
+
+// Reload serializes loads and atomically publishes the entire new snapshot.
+// Failure clears trust: grants are denied until a later reload succeeds.
+func (f *TrustFile) Reload() error {
+	if f == nil {
+		return &Error{UnknownKey, "trust"}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, err := loadTrustFile(f.path, f.maxDelegationDepth)
+	f.current.Store(v)
+	return err
+}
+
+// Verify uses one immutable snapshot without blocking on a reload.
+// A nil or zero TrustFile, or a failed reload, denies every grant.
+func (f *TrustFile) Verify(envelope []byte, want Expected, now time.Time) (*pb.ExecutionGrant, error) {
+	if f == nil {
+		return nil, &Error{UnknownKey, "trust"}
+	}
+	v := f.current.Load()
+	if v == nil {
+		return nil, &Error{UnknownKey, "trust"}
+	}
+	return v.Verify(envelope, want, now)
 }
 
 func loadTrustFile(path string, depth int) (*Verifier, error) {
