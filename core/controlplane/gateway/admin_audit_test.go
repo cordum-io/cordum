@@ -326,6 +326,16 @@ func TestConfigAuditRetryPreservesEvidence(t *testing.T) {
 	}
 }
 
+func TestConfigAuditHistoryIsManaged(t *testing.T) {
+	s, _, _, _ := auditPersistServer(t)
+	require.NoError(t, s.appendPolicyAudit(context.Background(), auditPersistEntry("prior")))
+	rec := httptest.NewRecorder()
+	s.handleSetConfig(rec, adminAuditRequest(http.MethodPost, "/api/v1/config",
+		`{"scope":"system","scope_id":"policy_audit","data":{"entries":[]}}`))
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.ElementsMatch(t, []string{"prior", "config.set.rejected"}, auditPersistActions(t, s))
+}
+
 func TestR12RevokeEvidence(t *testing.T) {
 	for _, kind := range []string{"api_key", "worker_credential", "worker_session"} {
 		for _, fail := range []bool{false, true} {

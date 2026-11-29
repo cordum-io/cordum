@@ -36,6 +36,8 @@ func managedConfigKey(scope configsvc.Scope, scopeID string) string {
 		return packs.PolicyConfigKey
 	case packs.PackRegistryID:
 		return "installed"
+	case policybundles.PolicyAuditID:
+		return policybundles.PolicyAuditKey
 	default:
 		return ""
 	}
@@ -141,12 +143,33 @@ func (s *server) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	tenant := s.tenant
+	if ac := auth.FromRequest(r); ac != nil && ac.Tenant != "" {
+		tenant = ac.Tenant
+	}
+	if scope == configsvc.ScopeOrg {
+		tenant = scopeID
+	}
+	admitted := false
+	var auditErr error
 	err = s.configSvc.SetWithRetry(r.Context(), scope, scopeID, 3, func(doc *configsvc.Document) error {
 		// Compare against the revision being replaced, including on CAS retries.
 		if key := managedConfigKey(scope, scopeID); key != "" {
 			if value, present := data[key]; present && !sameConfigJSON(value, doc.Data[key]) {
 				return errManagedConfigKey
 			}
+		}
+		// A CAS retry revalidates managed fields but never repeats admission.
+		if !admitted {
+			auditErr = s.appendPolicyAudit(r.Context(), policybundles.PolicyAuditEntry{
+				Action: "set", ResourceType: "config", ResourceID: scopeStr + "/" + scopeID, ResourceName: scopeStr,
+				Tenant: tenant, ActorID: policybundles.PolicyActorID(r), Role: policybundles.PolicyRole(r),
+				Message: "authorize set config " + scopeStr + "/" + scopeID,
+			})
+			if auditErr != nil {
+				return auditErr
+			}
+			admitted = true
 		}
 		for k, v := range data {
 			doc.Data[k] = v
@@ -160,10 +183,14 @@ func (s *server) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, errManagedConfigKey) {
+		if auditErr != nil {
+			writeErrorJSON(w, http.StatusInternalServerError, "config not set: its audit entry was not stored")
+		} else if errors.Is(err, errManagedConfigKey) {
 			msg := "system/policy bundles are written only by the policy bundle and pack APIs"
 			if scopeID == packs.PackRegistryID {
 				msg = "system/packs installed is written only by the pack install and uninstall APIs"
+			} else if scopeID == policybundles.PolicyAuditID {
+				msg = "system/policy_audit entries are written only by the audit append API"
 			}
 			slog.Warn("config managed key refused", "scope", scopeStr, "scope_id", scopeID, "key", managedConfigKey(scope, scopeID), "actor", policybundles.PolicyActorID(r))
 			// Refusal record: the answer is already non-2xx, so a lost entry is only logged (ERROR).
@@ -185,10 +212,6 @@ func (s *server) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 
 	if mcpConfigTouched(data) {
 		s.reloadMCPConfig(r.Context())
-	}
-	if err := s.appendNamedAuditEntry(r.Context(), "set", "config", scopeStr+"/"+scopeID, scopeStr, policybundles.PolicyActorID(r), policybundles.PolicyRole(r), "set config "+scopeStr+"/"+scopeID); err != nil {
-		writeErrorJSON(w, http.StatusInternalServerError, "config set but its audit entry was not stored")
-		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
