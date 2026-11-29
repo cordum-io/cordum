@@ -603,6 +603,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- Edge documentation: scope classifier, agentd and tenant-isolation statements to the recorded contract boundaries and tests.
+
 - JetStream streams take `NATS_JS_MAX_AGE` at bus start. When `CORDUM_SYS` or
   `CORDUM_JOBS` exists with another MaxAge, bus init updates that stream in
   place to the configured value and keeps its messages, sequence numbers and
