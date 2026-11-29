@@ -95,7 +95,7 @@ The output policy system provides a two-phase model for scanning job results:
 
 Runs inline in `handleJobResult` after saga recording, before the final state
 transition. Uses `CheckOutputMeta(res, req)` which inspects metadata only
-(~1ms target).
+(~1ms design target; not measured).
 
 ```
 Job result received (SUCCEEDED)

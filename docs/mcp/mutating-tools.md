@@ -262,13 +262,13 @@ client **never** holds the private key.
 **Failure modes.**
 
 - `invalid_request` — empty content / missing bundle_id.
-- `yaml_parse_error` — YAML did not parse (422 + parser messages).
+- `POLICY_VALIDATION_FAILED` (400) — content did not parse or a rule failed the Safety Kernel's candidate validation; the message names the bundle and, for a rule failure, the rule.
 - `signing_unavailable` (503) — strict mode but no signing key configured; the
   gateway refuses to persist an unsigned bundle. Operator action required.
 - `-32099 approval_required` — standard approval flow.
 
-**Kernel reload.** The safety kernel's config watcher picks up the new signed
-bundle on the next tick (sub-second). No MCP-side wait is required.
+**Kernel reload.** The safety kernel's config watcher checks the new signed
+bundle on its next tick. If the kernel rejects the candidate, it keeps its last known-good policy; unknown scanner or detector references are checked here, not by the gateway. No MCP-side wait is required.
 
 ### cordum_revoke_worker_session
 
