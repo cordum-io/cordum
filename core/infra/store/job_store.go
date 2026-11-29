@@ -2397,18 +2397,14 @@ func ClassifyApprovalRepair(snapshot ApprovalRepairSnapshot, opts ApprovalRepair
 
 // approvalSnapshotBinds mirrors the scheduler's approval snapshot check: the
 // approval_snapshot label the approve path stamped must match the stored
-// decision's policy snapshot (base only). Workflow approval gates carry no
+// decision's full policy snapshot. Workflow approval gates carry no
 // policy snapshot and skip the check.
 func approvalSnapshotBinds(snapshot ApprovalRepairSnapshot) bool {
 	if snapshot.Request == nil || snapshot.Topic == capsdk.SubjectWorkflowApprovalGate || snapshot.Topic == capsdk.SubjectApprovalGate {
 		return true
 	}
-	base := func(s string) string {
-		b, _, _ := strings.Cut(strings.TrimSpace(s), "|")
-		return b
-	}
-	asserted := base(snapshot.Request.GetLabels()["approval_snapshot"])
-	return asserted != "" && asserted == base(snapshot.SafetyRecord.PolicySnapshot)
+	asserted := strings.TrimSpace(snapshot.Request.GetLabels()["approval_snapshot"])
+	return asserted != "" && asserted == strings.TrimSpace(snapshot.SafetyRecord.PolicySnapshot)
 }
 
 func (s *RedisJobStore) ApplyApprovalRepair(ctx context.Context, params ApprovalRepairApplyParams) (*ApprovalRepairResult, error) {
