@@ -299,6 +299,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   routing no longer sends the topic to that pool. Before, the topic key stayed stored
   after the 204 (task-61be8263).
 
+- `cordumctl` treats a `.env` line holding only `export` as Docker Compose does: the line defines nothing, and the rest of the file is read.
+
 ### Documentation
 
 - Edge observe contract: clarify that reachable governance applies deny, approval and
