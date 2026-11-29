@@ -20,6 +20,7 @@ from .audit_events_envelope import AuditEventsEnvelope
 from .audit_verify_gap import AuditVerifyGap
 from .audit_verify_gap_type import AuditVerifyGapType
 from .audit_verify_result import AuditVerifyResult
+from .audit_verify_result_integrity import AuditVerifyResultIntegrity
 from .audit_verify_result_status import AuditVerifyResultStatus
 from .auth_config import AuthConfig
 from .auth_config_oidc_group_role_mapping import AuthConfigOidcGroupRoleMapping
@@ -562,6 +563,7 @@ __all__ = (
     "AuditVerifyGap",
     "AuditVerifyGapType",
     "AuditVerifyResult",
+    "AuditVerifyResultIntegrity",
     "AuditVerifyResultStatus",
     "AuthConfig",
     "AuthConfigOidcGroupRoleMapping",

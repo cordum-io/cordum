@@ -8,6 +8,7 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from ..models.audit_verify_result_integrity import AuditVerifyResultIntegrity
 from ..models.audit_verify_result_status import AuditVerifyResultStatus
 from ..types import UNSET, Unset
 from typing import List
@@ -30,6 +31,9 @@ class AuditVerifyResult:
         verified_events (int): Number of events whose hash and linkage verified.
         gaps (List['AuditVerifyGap']):
         retention_boundary_seq (int): Lowest sequence number still present in the retained stream.
+        hmac_activated_seq (int): First sequence requiring an HMAC tag; 0 means authentication has not been activated.
+        unauthenticated_events (int): Number of events in the requested range before authentication activation.
+        integrity (AuditVerifyResultIntegrity): Authentication of the activated portion of the requested range.
         retention_window_hours (Union[Unset, float]): Configured audit retention window in hours.
         first_seq (Union[Unset, int]): First sequence number observed in the verified range.
         last_seq (Union[Unset, int]): Last sequence number observed in the verified range.
@@ -40,6 +44,9 @@ class AuditVerifyResult:
     verified_events: int
     gaps: List["AuditVerifyGap"]
     retention_boundary_seq: int
+    hmac_activated_seq: int
+    unauthenticated_events: int
+    integrity: AuditVerifyResultIntegrity
     retention_window_hours: Union[Unset, float] = UNSET
     first_seq: Union[Unset, int] = UNSET
     last_seq: Union[Unset, int] = UNSET
@@ -59,6 +66,12 @@ class AuditVerifyResult:
 
         retention_boundary_seq = self.retention_boundary_seq
 
+        hmac_activated_seq = self.hmac_activated_seq
+
+        unauthenticated_events = self.unauthenticated_events
+
+        integrity = self.integrity.value
+
         retention_window_hours = self.retention_window_hours
 
         first_seq = self.first_seq
@@ -74,6 +87,9 @@ class AuditVerifyResult:
                 "verified_events": verified_events,
                 "gaps": gaps,
                 "retention_boundary_seq": retention_boundary_seq,
+                "hmac_activated_seq": hmac_activated_seq,
+                "unauthenticated_events": unauthenticated_events,
+                "integrity": integrity,
             }
         )
         if retention_window_hours is not UNSET:
@@ -105,6 +121,12 @@ class AuditVerifyResult:
 
         retention_boundary_seq = d.pop("retention_boundary_seq")
 
+        hmac_activated_seq = d.pop("hmac_activated_seq")
+
+        unauthenticated_events = d.pop("unauthenticated_events")
+
+        integrity = AuditVerifyResultIntegrity(d.pop("integrity"))
+
         retention_window_hours = d.pop("retention_window_hours", UNSET)
 
         first_seq = d.pop("first_seq", UNSET)
@@ -117,6 +139,9 @@ class AuditVerifyResult:
             verified_events=verified_events,
             gaps=gaps,
             retention_boundary_seq=retention_boundary_seq,
+            hmac_activated_seq=hmac_activated_seq,
+            unauthenticated_events=unauthenticated_events,
+            integrity=integrity,
             retention_window_hours=retention_window_hours,
             first_seq=first_seq,
             last_seq=last_seq,
