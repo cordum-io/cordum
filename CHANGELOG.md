@@ -307,6 +307,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Documentation
 
+- Pack policy snapshots: correct `docs/pack.md` to describe install-order changes
+  that change the winning rule or default, and stability for bundle comments and
+  `installed_at` edits that preserve merge order (task-b4eaa1d5).
+
 - Input policy: `docs/safety/decision-thresholds.md` and claim CLM-086 now state that the `require_human` thresholds act only on input deny rules marked `reviewable: true`, and name the tests that cover it (task-4adb51d1).
 
 - Edge observe contract: clarify that reachable governance applies deny, approval and
