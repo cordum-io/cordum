@@ -41,6 +41,11 @@ func TestReadEnvFileParsesLikeCompose(t *testing.T) {
 		{"dollar that starts no name", "CORDUM_API_KEY=pa$1word$\n", "pa$1word$"},
 		{"interpolation", "DOTENV_TEST_FROM_FILE=file\nCORDUM_API_KEY=${DOTENV_TEST_FROM_FILE}-$DOTENV_TEST_FROM_ENV-${DOTENV_TEST_UNSET:-dflt}\n", "file-env-dflt"},
 		{"export prefix", "export CORDUM_API_KEY=exported\n", "exported"},
+		{"bare export LF", "export\nCORDUM_API_KEY=ok\n", "ok"},
+		{"bare export CRLF", "export\r\nCORDUM_API_KEY=ok\r\n", "ok"},
+		{"bare export trailing space", "export \t\nCORDUM_API_KEY=ok\n", "ok"},
+		{"bare export at EOF", "CORDUM_API_KEY=ok\nexport", "ok"},
+		{"key named export", "export=value\nCORDUM_API_KEY=${export}\n", "value"},
 		{"last definition wins", "CORDUM_API_KEY=old\nCORDUM_API_KEY=new\n", "new"},
 		{"unterminated quote", "CORDUM_API_KEY=\"open\n", ""},
 	}
@@ -54,6 +59,34 @@ func TestReadEnvFileParsesLikeCompose(t *testing.T) {
 	// The shipped .env.example parses, and its REDIS_URL takes REDIS_PASSWORD from the file.
 	if got := readEnvFile(filepath.Join("..", "..", ".env.example"), "REDIS_URL"); got == "" || strings.Contains(got, "${") {
 		t.Errorf(".env.example REDIS_URL = %q, want it parsed and interpolated", got)
+	}
+}
+
+func TestFillEmptyEnvDefinitionsKeepsBareExportLine(t *testing.T) {
+	for _, ending := range []string{"\n", "\r\n"} {
+		content := "export" + ending + "CORDUM_API_KEY=" + ending
+		got, unplaced, err := fillEmptyEnvDefinitions(content, []string{"CORDUM_API_KEY=gen"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "export" + ending + "CORDUM_API_KEY=gen" + ending; got != want || len(unplaced) != 0 {
+			t.Errorf("fillEmptyEnvDefinitions = %q, %v; want %q, nothing unplaced", got, unplaced, want)
+		}
+	}
+}
+
+func TestParseDotEnvBareExportDoesNotDefineEmptyKey(t *testing.T) {
+	got, err := parseDotEnv("export\nCORDUM_API_KEY=ok\n", func(key string) (string, bool) {
+		if key == "" {
+			t.Error("bare export must not look up an empty key")
+		}
+		return "", false
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got["CORDUM_API_KEY"] != "ok" {
+		t.Errorf("parseDotEnv = %v, want only CORDUM_API_KEY=ok", got)
 	}
 }
 
