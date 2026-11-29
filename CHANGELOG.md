@@ -6,6 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- `core/execgrant` Verify authenticates signed grants against the executor's context; no service calls it yet, and revocation, authority epochs, usage counts and operator ceilings are not checked.
 - Typed `core/k8sapply` v1 proposal validation and canonical grant-action parameters; executes nothing and is not yet used by any service.
 
 - Add a qualification pin manifest schema, writer, validator, and image-digest comparison library; no qualification was run.
@@ -325,6 +326,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - OpenAPI: `PUT /api/v1/policy/output/rules/{id}` (`upsertOutputRule`) now describes what the gateway does. It enables or disables an existing output rule, takes a body with only `enabled`, and returns the rule id, `enabled`, `bundle_id` and `updated_at`. The spec lists its `403` and `404` responses, its `409` (`POLICY_SIGNING_REQUIRED` when, under enforce, the stored bundle holding the rule does not verify; `POLICY_VERSION_CONFLICT` when the policy changed during the write) and its `503` (`POLICY_SIGNING_REQUIRED` when, under enforce, no trusted policy signing key resolves). The regenerated dashboard, TypeScript and Python clients type the body and result as `OutputRuleToggleRequest` and `OutputRuleToggleResult` (task-8823f912).
 
 ### Breaking changes
+
+- Approval decisions require a writable policy audit log (config-service Redis).
+  Rejecting a job returns 500 and leaves it awaiting approval if its audit entry
+  cannot be stored. Edge approve and reject store a policy audit entry with
+  resource_type `edge_approval`, listed by `GET /api/v1/policy/audit`, before the
+  decision takes effect; if storage fails, the call returns 500 and the approval
+  stays pending and unclaimable. Operators should watch the
+  "policy audit entry not persisted" ERROR log. No configuration change is
+  needed (task-698412c9).
 
 - Safety Kernel output and content scanning: a scan whose finding limit (10
   per pattern, 32 per scanner, 32 per rule) drops matches now reports itself
