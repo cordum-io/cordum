@@ -45,6 +45,33 @@ func TestApprovalRecheckRequiresIdenticalPolicy(t *testing.T) {
 	}
 }
 
+func TestApprovalRepairKeepsOverlayRegatedJobAwaitingDecision(t *testing.T) {
+	h := newApprovalHarness(t, defaultRouting())
+	req := &pb.JobRequest{JobId: "approval-repair-overlay", Topic: "job.default"}
+	h.awaitApproval(req)
+	approved := h.approve(req.JobId)
+	h.kernel.record.PolicySnapshot = approvalTestSnapshot + "|cfg:changed"
+	require.NoError(t, h.engine.handleJobRequest(approved, "trace"))
+	require.Equal(t, string(JobStateApproval), h.meta(req.JobId)["state"])
+	before, err := h.store.GetApprovalRecord(testCtx(t), req.JobId)
+	require.NoError(t, err)
+
+	current := &approvedJobDriftSafety{fixedSafetyRecordChecker{record: h.kernel.record}}
+	NewReconciler(h.store, time.Hour, time.Hour, time.Hour).
+		WithSnapshotProvider(current).handleApprovalRepairs(testCtx(t), time.Now())
+	require.Equal(t, string(JobStateApproval), h.meta(req.JobId)["state"])
+	after, err := h.store.GetApprovalRecord(testCtx(t), req.JobId)
+	require.NoError(t, err)
+	require.Equal(t, before.Revision, after.Revision)
+
+	h.sweep()
+	require.Zero(t, h.dispatches(req.JobId))
+	require.Equal(t, string(JobStateApproval), h.meta(req.JobId)["state"])
+	after, err = h.store.GetApprovalRecord(testCtx(t), req.JobId)
+	require.NoError(t, err)
+	require.Equal(t, before.Revision, after.Revision)
+}
+
 func TestApprovalRecheckAfterDispatchPublishFailure(t *testing.T) {
 	h := newApprovalHarness(t, defaultRouting())
 	req := &pb.JobRequest{JobId: "approval-retry", Topic: "job.default"}

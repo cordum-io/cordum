@@ -74,16 +74,16 @@ Every job progresses through a well-defined set of states. Terminal states are
 - **Max scheduling retries**: After 50 failed dispatch attempts (exponential
   backoff 1s–30s), the job moves to `FAILED` and is emitted to the DLQ.
 - **Approval flow**: `REQUIRE_APPROVAL` → job waits in `APPROVAL_REQUIRED`.
-  When a human approves it, the job re-enters the normal dispatch flow and
-  skips the policy check. The `approval_granted` label only tells the
-  scheduler to look: the stored approval record must hold an `approve`
-  decision and an approver, the request must still hash to the job hash
-  pinned when approval was requested, and (outside workflow gates) the
-  `approval_snapshot` label must match the stored policy snapshot. The
-  gateway drops client-supplied `approval_*` labels at submit. A failed
-  dispatch (no workers, a publish error) keeps the approval: while those
-  checks hold, each retry skips the policy check again instead of going back
-  to `APPROVAL_REQUIRED`.
+  After approval, dispatch asks for a fresh Safety Kernel decision. The
+  `approval_granted` label only tells the scheduler to look: the approval
+  record must hold an `approve` decision and an approver, the request must hash
+  to the pinned job hash, and `approval_snapshot` (outside workflow gates) must
+  match the full stored policy snapshot. A current deny stops dispatch; the
+  approval meets an approval requirement only under the identical policy
+  snapshot, else the job returns to `APPROVAL_REQUIRED`. A failed dispatch
+  keeps the approval and each retry repeats these checks. A policy change while
+  the job waits makes the reconciler's next sweep end it `DENIED` without
+  dispatch; resubmit. The gateway drops client `approval_*` labels at submit.
 
 ---
 
