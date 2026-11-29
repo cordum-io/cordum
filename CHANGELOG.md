@@ -23,6 +23,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   still complete with their existing success statuses when evidence storage fails,
   but report `Cordum-Audit-Status: unavailable`. No configuration change is required.
 
+- Docs: distinguish replay admission from completion and bound processed-marker and lease guarantees; neither promises exactly-once external effects.
+
 - Approval repair binds the full policy identity: an approved job sent back to
   approval by an overlay-only policy change waits for a new human decision
   instead of being requeued by the reconciler (task-48e270e0).
