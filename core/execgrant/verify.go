@@ -3,6 +3,7 @@ package execgrant
 import (
 	"bytes"
 	"encoding/base64"
+	"slices"
 	"time"
 
 	"github.com/cordum/cordum/core/policysign"
@@ -87,6 +88,12 @@ func (v *Verifier) Verify(envelope []byte, want Expected, now time.Time) (*pb.Ex
 	if g.IssuerKeyId != e.KeyId || g.IssuerId != v.trust.Issuers[e.KeyId] {
 		return nil, &Error{UnknownKey, "issuer_key_id"}
 	}
+	if err := v.checkBindings(g); err != nil {
+		return nil, err
+	}
+	if err := checkExpected(g, want, now); err != nil {
+		return nil, err
+	}
 	return g, nil
 }
 
@@ -133,6 +140,111 @@ func (v *Verifier) authenticate(e *pb.SignedExecutionGrant) error {
 	}
 	if err := policysign.Verify(pub, payload, sig); err != nil {
 		return &Error{BadSignature, "signature"}
+	}
+	return nil
+}
+
+func (v *Verifier) checkBindings(g *pb.ExecutionGrant) error {
+	if err := checkApproval(g.Approval); err != nil {
+		return err
+	}
+	if err := checkActionBindings(g.Action); err != nil {
+		return err
+	}
+	if len(g.DelegationChain) > v.trust.MaxDelegationDepth {
+		return &Error{InvalidField, "delegation_chain"}
+	}
+	parent := ""
+	for _, link := range g.DelegationChain {
+		if link.ParentJti != parent {
+			return &Error{InvalidField, "delegation_chain"}
+		}
+		parent = link.TokenJti
+	}
+	if g.IssuedAtUnix > g.NotBeforeUnix || g.NotBeforeUnix >= g.ExpiresAtUnix {
+		return &Error{InvalidField, "not_before_unix"}
+	}
+	return nil
+}
+
+func checkApproval(a *pb.ExecutionGrant_Approval) error {
+	approved := a.State == pb.ExecutionGrant_APPROVAL_STATE_APPROVED
+	fields := []struct {
+		name    string
+		present bool
+	}{
+		{"approval.approval_ref", a.ApprovalRef != ""},
+		{"approval.approver_ids", len(a.ApproverIds) != 0},
+		{"approval.action_commitment", len(a.ActionCommitment) != 0},
+	}
+	for _, f := range fields {
+		if approved && !f.present {
+			return &Error{MissingField, f.name}
+		}
+		if !approved && f.present {
+			return &Error{InvalidField, f.name}
+		}
+	}
+	return nil
+}
+
+func checkActionBindings(a *pb.ExecutionGrant_Action) error {
+	for _, p := range a.Preconditions {
+		versioned := p.Kind == pb.ExecutionGrant_PRECONDITION_KIND_VERSION_EQUALS
+		if versioned && p.ExpectedVersion == "" {
+			return &Error{MissingField, "action.preconditions.expected_version"}
+		}
+		if !versioned && p.ExpectedVersion != "" {
+			return &Error{InvalidField, "action.preconditions.expected_version"}
+		}
+	}
+	params := a.GetKubernetesManifestApply()
+	if a.Operation != "kubernetes.manifest.apply" || params == nil {
+		return &Error{ActionMismatch, "action.operation"}
+	}
+	if !slices.ContainsFunc(a.Inputs, func(input *pb.ExecutionGrant_InputDigest) bool { return input.Name == params.ManifestInput }) {
+		return &Error{DigestMismatch, "action.kubernetes_manifest_apply.manifest_input"}
+	}
+	for _, object := range params.Objects {
+		if object.Namespace != a.Target.Resource {
+			return &Error{ActionMismatch, "action.kubernetes_manifest_apply.objects.namespace"}
+		}
+	}
+	return nil
+}
+
+func checkExpected(g *pb.ExecutionGrant, want Expected, now time.Time) error {
+	if now.Before(time.Unix(g.NotBeforeUnix, 0)) {
+		return &Error{NotYetValid, "not_before_unix"}
+	}
+	if !now.Before(time.Unix(g.ExpiresAtUnix, 0)) {
+		return &Error{Expired, "expires_at_unix"}
+	}
+	if g.Executor.ExecutorId != want.ExecutorID || g.Executor.ExecutorKind != want.ExecutorKind {
+		return &Error{WrongExecutor, "executor"}
+	}
+	for _, capability := range g.EnforcementProfile.RequiredCapabilities {
+		if !slices.Contains(want.Capabilities, capability) {
+			return &Error{WrongExecutor, "enforcement_profile.required_capabilities"}
+		}
+	}
+	if g.TenantId != want.TenantID {
+		return &Error{WrongTenant, "tenant_id"}
+	}
+	if g.PrincipalId != want.PrincipalID || g.AgentId != want.AgentID || g.SessionId != want.SessionID {
+		return &Error{ActionMismatch, "identity"}
+	}
+	if !bytes.Equal(g.PolicyDigest, want.PolicyDigest) {
+		return &Error{ActionMismatch, "policy_digest"}
+	}
+	if want.Action == nil {
+		return &Error{ActionMismatch, "action"}
+	}
+	if !slices.EqualFunc(g.Action.Inputs, want.Action.Inputs, func(a, b *pb.ExecutionGrant_InputDigest) bool { return proto.Equal(a, b) }) {
+		return &Error{DigestMismatch, "action.inputs"}
+	}
+	if !proto.Equal(g.Action, want.Action) {
+		return &Error{ActionMismatch, "action"}
 	}
 	return nil
 }
