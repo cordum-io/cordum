@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/cordum/cordum/core/configsvc"
 	"github.com/cordum/cordum/core/controlplane/gateway/policybundles"
+	edgecore "github.com/cordum/cordum/core/edge"
 	"github.com/cordum/cordum/core/infra/store"
 	"github.com/cordum/cordum/core/model"
 	capsdk "github.com/cordum/cordum/core/protocol/capsdk"
@@ -236,6 +240,84 @@ func TestRejectJobApprovalAuditResolutionFailureRecordsFailedAttempt(t *testing.
 	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
 	require.Equal(t, []string{"reject_failed", "reject"}, auditPersistActions(t, s))
 	require.Empty(t, s.bus.(*stubBus).published)
+}
+
+func TestEdgeApprovalAuditFailureLeavesApprovalUnclaimable(t *testing.T) {
+	for _, action := range []string{"approve", "reject"} {
+		t.Run(action, func(t *testing.T) {
+			s, handler := newEdgeRouteTestServer(t)
+			sink := &testAuditSender{}
+			s.auditExporter = sink
+			mr := miniredis.RunT(t)
+			hooked := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+			plain := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+			t.Cleanup(func() { _ = hooked.Close(); _ = plain.Close() })
+			hooked.AddHook(auditPersistHook{failKey: auditPersistLogKey})
+			s.configSvc = configsvc.NewFromClient(hooked)
+			approval := seedGatewayEdgeApproval(t, s, edgeRouteTenant, "principal-edge-a", "audit-"+action)
+			send := func() *httptest.ResponseRecorder {
+				r := httptest.NewRequest(http.MethodPost, "/api/v1/edge/approvals/"+approval.ApprovalRef+"/"+action, strings.NewReader(`{"reason":"reviewed"}`))
+				addEdgeRouteAuthFor(r, edgeRouteReviewerAPIKey)
+				r.Header.Set("X-Tenant-ID", edgeRouteTenant)
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Set("Idempotency-Key", "audit-"+action)
+				rr := httptest.NewRecorder()
+				handler.ServeHTTP(rr, r)
+				return rr
+			}
+			rr := send()
+			require.Equal(t, http.StatusInternalServerError, rr.Code, rr.Body.String())
+			require.Contains(t, rr.Body.String(), "edge approval not applied: its audit entry was not stored")
+			require.Contains(t, rr.Body.String(), `"code":"internal_error"`)
+			after, found, err := s.edgeStore.GetApproval(context.Background(), edgeRouteTenant, approval.ApprovalRef)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Equal(t, &approval, after)
+			require.Equal(t, edgecore.ApprovalStatusPending, after.Status)
+			require.Zero(t, sink.Len())
+			if action == "approve" {
+				require.False(t, claimEdgeApprovalAudit(t, s, approval))
+			}
+			s.configSvc = configsvc.NewFromClient(plain)
+			rr = send()
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+			require.Equal(t, 1, sink.Len())
+			assertEdgeApprovalAuditEntry(t, s, approval, action)
+			if action == "approve" {
+				require.True(t, claimEdgeApprovalAudit(t, s, approval), "same tuple must claim after audit recovery")
+			}
+		})
+	}
+}
+
+func claimEdgeApprovalAudit(t *testing.T, s *server, approval edgecore.EdgeApproval) bool {
+	t.Helper()
+	claimed, ok, err := s.edgeStore.ClaimApproval(context.Background(), edgecore.ApprovalClaimRequest{
+		TenantID: approval.TenantID, ApprovalRef: approval.ApprovalRef,
+		SessionID: approval.SessionID, ExecutionID: approval.ExecutionID, EventID: approval.EventID,
+		ActionHash: approval.ActionHash, InputHash: approval.InputHash, PolicySnapshot: approval.PolicySnapshot,
+	})
+	require.NoError(t, err)
+	if !ok {
+		require.Nil(t, claimed)
+	}
+	return ok
+}
+
+func assertEdgeApprovalAuditEntry(t *testing.T, s *server, approval edgecore.EdgeApproval, action string) {
+	t.Helper()
+	entries, err := s.loadPolicyAudit(context.Background())
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	entry := entries[0]
+	require.Equal(t, policybundles.PolicyAuditEntry{
+		ID: entry.ID, CreatedAt: entry.CreatedAt, Action: action, ResourceType: "edge_approval",
+		ResourceID: approval.ApprovalRef, ResourceName: approval.RuleID, Tenant: edgeRouteTenant,
+		ActorID: "principal-reviewer", Role: "admin", Reason: "reviewed",
+		Extra: map[string]string{
+			"action_hash": approval.ActionHash, "input_hash": approval.InputHash, "policy_snapshot": approval.PolicySnapshot,
+		},
+	}, entry)
 }
 
 func TestCancelRunAuditFailureStillCancels(t *testing.T) {
