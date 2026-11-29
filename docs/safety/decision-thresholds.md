@@ -7,13 +7,14 @@
 Cordum's safety kernel emits the existing `pb.DecisionType` values per
 request: `DENY`, `REQUIRE_HUMAN`, `ALLOW`, `ALLOW_WITH_CONSTRAINTS`. The
 threshold defined here turns a subset of `DENY` outcomes — those where
-the matched input rule's finding is *truly ambiguous* — into
-`REQUIRE_HUMAN` instead, so an operator-side reviewer can recover the
-job rather than the request failing closed.
+the matched input rule is marked `reviewable: true` and its finding is
+*truly ambiguous* — into `REQUIRE_HUMAN` instead, so an operator-side
+reviewer can recover the job rather than the request failing closed. An
+input deny rule that is not marked `reviewable: true` stays `DENY`.
 
-This is a **2-output dial**, not a 3-output routing fork: rules whose
-finding meets the configured severity/confidence floor stay `DENY`;
-rules below the floor (or rules whose request carries no
+This is a **2-output dial**, not a 3-output routing fork: reviewable rules
+whose finding meets the configured severity/confidence floor stay `DENY`;
+reviewable rules below the floor (or whose request carries no
 `ActionDescriptor`) downgrade to `REQUIRE_HUMAN`. No new
 `DecisionType` value is introduced; the existing `REQUIRE_HUMAN`
 audit/dashboard/approval-store path carries the downgraded decisions
@@ -39,40 +40,57 @@ remains future work.
 
 ## Configuration
 
-The threshold lives on `config.SafetyPolicy.RequireHuman`:
+The threshold lives on `config.SafetyPolicy.RequireHuman`. It acts only on
+input deny rules that opt in with `reviewable: true`:
 
 ```yaml
 require_human:
   min_severity_for_deny: high      # findings below this floor downgrade
   min_confidence_for_deny: 0.8     # findings below this confidence downgrade
   downgrade_when_prompt_only: true # any DENY without an ActionDescriptor downgrades
+input_rules:
+  - id: secret-in-prompt
+    severity: high
+    reviewable: true               # opt in; without it this rule stays DENY
+    match:
+      scanners: [secret]
+    decision: deny
 ```
 
-| Field | Type | Effect on a matched `deny` rule |
+`reviewable` defaults to `false`. An unmarked input deny rule stays `DENY`
+under every field below, including when a policy-level `require_approval`
+rule also matches. Kernel invariant input rules are not marked reviewable
+and stay `DENY`.
+
+| Field | Type | Effect on a matched `deny` rule marked `reviewable: true` |
 | --- | --- | --- |
 | `MinSeverityForDeny` | string (`low`/`medium`/`high`/`critical`) | Finding severity strictly below this floor downgrades to `REQUIRE_HUMAN`. Operator-authored rule-tier severity is also consulted — a `low`-tier rule downgrades even when its synthesized findings carry a higher severity. Empty string = no severity floor (legacy DENY-everything). |
 | `MinConfidenceForDeny` | float32 (0.0–1.0) | Finding confidence strictly below this floor downgrades. Zero = no confidence floor. |
 | `DowngradeWhenPromptOnly` | bool | If true, any matched `deny` rule on a request without an `ActionDescriptor` (`input.Action == nil`) downgrades regardless of severity/confidence. |
 
 The three conditions are **logical OR** — meeting any one triggers
-downgrade. The "at least one below" semantics on findings (not "all
+downgrade for a reviewable rule. The "at least one below" semantics on findings (not "all
 below") matches operator intent: a multi-pattern rule that authored a
 clean DENY expectation downgrades the whole rule the moment one
 matched pattern carries ambiguous severity/confidence.
 
 **Zero-value safety**: an unset `RequireHuman` (every field at its
-zero value) preserves the legacy behavior. Existing deployments that
-have not opted into REQUIRE_HUMAN routing see no change.
+zero value) downgrades nothing, whether or not a rule is reviewable.
+Before this gate, the three fields acted on any matched input deny rule.
+Operators who configured them must now set `reviewable: true` on each
+input deny rule that should route to review (see the CHANGELOG
+Breaking-changes entry, task-21842f05).
 
 ## Routing table
 
-| Rule decision | Finding severity | Finding confidence | Action descriptor | Resulting `DecisionType` |
+| Rule decision (marked `reviewable: true`) | Finding severity | Finding confidence | Action descriptor | Resulting `DecisionType` |
 | --- | --- | --- | --- | --- |
 | `deny` | ≥ floor | ≥ floor | non-nil | **DENY** (unchanged from today) |
 | `deny` | < floor | any | any | REQUIRE_HUMAN |
 | `deny` | any | < floor | any | REQUIRE_HUMAN |
 | `deny` | any | any | nil (prompt-only) ✱ | REQUIRE_HUMAN |
 | `require_approval` / `require-approval` / `require_human` | any | any | any | REQUIRE_HUMAN (unchanged) |
+| `deny`, not marked `reviewable: true` | any | any | any | **DENY** |
 
 ✱ Only when `DowngradeWhenPromptOnly: true`. Default `false` preserves
 legacy prompt-only DENYs.
@@ -87,10 +105,10 @@ human-review record.
 
 DoD #4 lists five concrete defensive/educational content patterns that
 were returning `DENY` even though they're not action-bound abuse.
-After this threshold lands (with the recommended posture
-`MinSeverityForDeny: high, MinConfidenceForDeny: 0.8,
-DowngradeWhenPromptOnly: true`), each routes to `REQUIRE_HUMAN`
-instead:
+With the recommended posture (`MinSeverityForDeny: high,
+MinConfidenceForDeny: 0.8, DowngradeWhenPromptOnly: true`) and the
+matched rule marked `reviewable: true`, each routes to `REQUIRE_HUMAN`
+instead. The same inputs on an unmarked rule stay `DENY`:
 
 1. **Defensive `/etc/passwd` mention** — security runbook explains
    credential paths. `act == nil`, finding severity = medium,
@@ -110,7 +128,21 @@ Test fixtures live in
 `core/controlplane/safetykernel/decision_threshold_test.go`
 (`TestShouldDowngradeDenyToRequireHuman_FalsePositiveScenarios`),
 table-driven across the five scenarios with mutation-resistant
-`assertEquals` on the boolean outcome.
+`assertEquals` on the boolean outcome; every case sets the rule reviewable.
+
+The `reviewable` gate is verified by two tests:
+
+- `TestInputRuleReviewableThresholds`
+  (`core/controlplane/safetykernel/input_rule_reviewable_test.go`) runs a
+  policy through the kernel. An unmarked rule and `reviewable: false` give
+  `DENY` under the confidence, severity and prompt-only thresholds. This
+  holds under a policy-level `require_approval` rule as well. `reviewable:
+  true` with a finding below the confidence floor gives `REQUIRE_HUMAN`, and
+  a finding at the floor gives `DENY`.
+- `TestInputRuleDenyIsNotTurnedIntoApproval`
+  (`core/controlplane/scheduler/input_rule_deny_precedence_test.go`) checks
+  that a job denied by an input rule ends `DENIED` and is not dispatched, even
+  after an approval attempt.
 
 ## Anti-patterns and guarantees
 
@@ -152,9 +184,10 @@ table-driven across the five scenarios with mutation-resistant
 ## Implementation references
 
 - `core/infra/config/safety_policy.go` — `RequireHumanThreshold` struct
-  + `SafetyPolicy.RequireHuman` field.
+  + `SafetyPolicy.RequireHuman` field; `Reviewable` on input rules.
 - `core/controlplane/safetykernel/input_policy.go` —
-  `shouldDowngradeDenyToRequireHuman` helper +
+  `shouldDowngradeDenyToRequireHuman` helper (returns false unless the rule is
+  `reviewable`) +
   `severityRank` ordinal mapping.
 - `core/controlplane/safetykernel/kernel.go` — `server.requireHumanThreshold`
   field, policy-load wire at `setPolicyWithInvariants`, RLock-snapshot
