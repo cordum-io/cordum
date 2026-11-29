@@ -186,22 +186,56 @@ func TestApproveJobResolutionFailureRecordsFailedAttempt(t *testing.T) {
 	}
 }
 
-func TestRejectJobAuditFailureStillRejects(t *testing.T) {
+func TestRejectJobApprovalAuditFailureLeavesApprovalUnchanged(t *testing.T) {
 	s, _, hooked, _ := auditPersistServer(t)
 	jobID := seedApprovalJob(t, s, "")
+	ctx := context.Background()
+	before, err := s.jobStore.GetApprovalRecord(ctx, jobID)
+	require.NoError(t, err)
+	requestBefore, err := s.jobStore.GetJobRequest(ctx, jobID)
+	require.NoError(t, err)
 	hooked.AddHook(auditPersistHook{failKey: auditPersistLogKey})
 	logs := storeWriterLogs(t)
+	sink := &recordingAuditSender{}
+	s.auditExporter = sink
 	rr := httptest.NewRecorder()
 	s.handleRejectJob(rr, approvalDecisionRequest(t, jobID, "reject", `{}`, "", "alice"))
 
-	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	state, err := s.jobStore.GetState(context.Background(), jobID)
+	require.Equal(t, http.StatusInternalServerError, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "rejection not applied: its audit entry was not stored")
+	after, err := s.jobStore.GetApprovalRecord(ctx, jobID)
 	require.NoError(t, err)
-	require.Equal(t, model.JobStateDenied, state)
-	record, err := s.jobStore.GetApprovalRecord(context.Background(), jobID)
+	require.Equal(t, before, after)
+	state, err := s.jobStore.GetState(ctx, jobID)
 	require.NoError(t, err)
-	require.Equal(t, model.ApprovalDecisionReject, record.Decision)
+	require.Equal(t, model.JobStateApproval, state)
+	requestAfter, err := s.jobStore.GetJobRequest(ctx, jobID)
+	require.NoError(t, err)
+	require.Equal(t, requestBefore, requestAfter)
+	require.Empty(t, s.bus.(*stubBus).published)
+	require.Empty(t, sink.events)
 	require.Len(t, auditPersistErrors(logs, "reject"), 1)
+	token, err := s.jobStore.TryAcquireLock(ctx, approvalLockPrefix+jobID, approvalLockTTL)
+	require.NoError(t, err)
+	require.NotEmpty(t, token, "failed rejection left the lock held")
+	require.NoError(t, s.jobStore.ReleaseLock(ctx, approvalLockPrefix+jobID, token))
+}
+
+func TestRejectJobApprovalAuditResolutionFailureRecordsFailedAttempt(t *testing.T) {
+	s, _, hooked, _ := auditPersistServer(t)
+	jobID := seedApprovalJob(t, s, "")
+	hooked.AddHook(auditPersistHook{getKey: auditPersistLogKey, fired: &atomic.Bool{}, afterGet: func() {
+		state, err := s.jobStore.GetState(context.Background(), jobID)
+		require.NoError(t, err)
+		if state == model.JobStateApproval {
+			require.NoError(t, s.jobStore.SetState(context.Background(), jobID, model.JobStateDenied))
+		}
+	}})
+	rr := httptest.NewRecorder()
+	s.handleRejectJob(rr, approvalDecisionRequest(t, jobID, "reject", `{}`, "", "alice"))
+	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
+	require.Equal(t, []string{"reject_failed", "reject"}, auditPersistActions(t, s))
+	require.Empty(t, s.bus.(*stubBus).published)
 }
 
 func TestCancelRunAuditFailureStillCancels(t *testing.T) {
