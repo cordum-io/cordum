@@ -58,6 +58,15 @@ func Validate(cfg Config, op *Operation, manifest []byte) error {
 	if len(op.Objects) > cfg.MaxObjects {
 		return &Error{"too_many_objects", "objects"}
 	}
+	preconditions := len(op.Objects)
+	for _, obj := range op.Objects {
+		if !obj.MustNotExist {
+			preconditions++
+		}
+	}
+	if preconditions > execgrant.MaxPreconditions {
+		return &Error{"too_many_objects", "preconditions"}
+	}
 	objects, err := readManifest(manifest, cfg.MaxObjects)
 	if err != nil {
 		return err
