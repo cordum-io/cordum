@@ -26,6 +26,7 @@ export * from "./auditEventsEnvelope.ts";
 export * from "./auditVerifyGap.ts";
 export * from "./auditVerifyGapType.ts";
 export * from "./auditVerifyResult.ts";
+export * from "./auditVerifyResultIntegrity.ts";
 export * from "./auditVerifyResultStatus.ts";
 export * from "./authConfig.ts";
 export * from "./authConfigOidcGroupRoleMapping.ts";

@@ -4028,7 +4028,7 @@ export interface components {
              */
             at_seq: number;
             /** @enum {string} */
-            type: "missing" | "out_of_order" | "hash_mismatch" | "retention_trimmed";
+            type: "missing" | "out_of_order" | "hash_mismatch" | "retention_trimmed" | "hmac_mismatch" | "hmac_missing" | "hmac_unverified";
         };
         AuditVerifyResult: {
             /**
@@ -4037,6 +4037,16 @@ export interface components {
              */
             first_seq?: number;
             gaps: components["schemas"]["AuditVerifyGap"][];
+            /**
+             * Format: int64
+             * @description First sequence requiring an HMAC tag; 0 means authentication has not been activated.
+             */
+            hmac_activated_seq: number;
+            /**
+             * @description Authentication of the activated portion of the requested range.
+             * @enum {string}
+             */
+            integrity: "authenticated" | "hash_chain_only";
             /**
              * Format: int64
              * @description Last sequence number observed in the verified range.
@@ -4056,6 +4066,8 @@ export interface components {
             status: "ok" | "compromised" | "partial";
             /** @description Number of events walked in the requested range. */
             total_events: number;
+            /** @description Number of events in the requested range before authentication activation. */
+            unauthenticated_events: number;
             /** @description Number of events whose hash and linkage verified. */
             verified_events: number;
         };

@@ -14,4 +14,7 @@ export const AuditVerifyGapType = {
   out_of_order: "out_of_order",
   hash_mismatch: "hash_mismatch",
   retention_trimmed: "retention_trimmed",
+  hmac_mismatch: "hmac_mismatch",
+  hmac_missing: "hmac_missing",
+  hmac_unverified: "hmac_unverified",
 } as const;
