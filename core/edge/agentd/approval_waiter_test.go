@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,8 +82,67 @@ func TestAgentdDecisionFromEvaluateInlineWaitApprovedConsumesThenAllows(t *testi
 	if got := decision.UpdatedInput["command"]; got != "npm test -- --runInBand" {
 		t.Fatalf("updated input command = %#v, want reviewer update", got)
 	}
-	if decision.ApprovalRef != "" {
-		t.Fatalf("approved decision must not return approval_ref for caching/retry, got %q", decision.ApprovalRef)
+	if decision.ApprovalRef != "edge_appr_123" {
+		t.Fatalf("approved decision approval_ref = %q, want edge_appr_123", decision.ApprovalRef)
+	}
+}
+
+func TestLocalServerCoalescedFollowerEventCarriesApprovalRef(t *testing.T) {
+	t.Parallel()
+	waiter := &releasedApprovalWaiter{started: make(chan struct{}), release: make(chan struct{})}
+	var release sync.Once
+	t.Cleanup(func() { release.Do(func() { close(waiter.release) }) })
+	state := evaluatorTestState(edgecore.PolicyModeEnforce)
+	required := approvalRequiredResponse()
+	evaluator := NewEvaluator(EvaluatorConfig{
+		Client: &approvalConsumeStubClient{
+			requireResp: &required,
+			consumeResp: &EvaluateResponse{Decision: string(edgecore.DecisionAllow)},
+		},
+		State: state, HookTimeout: 10 * time.Second, ApprovalWaiter: waiter,
+		ApprovalConfig: ApprovalDecisionConfig{InlineWaitEnabled: true, InlineWaitTimeout: 10 * time.Second},
+	})
+	waiting := make(chan struct{}, 2)
+	evaluator.coalesceWaitHook = func() { waiting <- struct{}{} }
+	server := &LocalServer{evaluator: evaluator, state: state}
+	buffers := []*hookEventBuffer{newHookEventBuffer(), newHookEventBuffer()}
+	results := []chan coalesceHookResult{make(chan coalesceHookResult, 1), make(chan coalesceHookResult, 1)}
+	call := func(i int) {
+		decision, err := server.evaluateHookWithBuffer(context.Background(), evaluatorCoalesceRequest(), buffers[i])
+		results[i] <- coalesceHookResult{decision, err}
+	}
+	go call(0)
+	waitCoalesceValue(t, waiter.started)
+	go call(1)
+	waitCoalesceValue(t, waiting)
+	waitCoalesceValue(t, waiting)
+	release.Do(func() { close(waiter.release) })
+	for i, result := range results {
+		if got := waitCoalesceValue(t, result); got.err != nil || got.decision.Decision != claude.DecisionAllow {
+			t.Fatalf("caller %d = %#v, want ALLOW and nil error", i, got)
+		}
+		events := buffers[i].Events()
+		if len(events) != 1 {
+			t.Fatalf("caller %d events = %d, want 1", i, len(events))
+		}
+		if event := events[0]; event.Decision != edgecore.DecisionAllow || event.ApprovalRef != "edge_appr_123" {
+			t.Errorf("caller %d event = (%q, %q), want (ALLOW, edge_appr_123)", i, event.Decision, event.ApprovalRef)
+		}
+	}
+}
+
+type releasedApprovalWaiter struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (w *releasedApprovalWaiter) WaitForApproval(ctx context.Context, _ ApprovalWaitRequest) (ApprovalWaitResult, error) {
+	close(w.started)
+	select {
+	case <-w.release:
+		return ApprovalWaitResult{Status: ApprovalWaitApproved}, nil
+	case <-ctx.Done():
+		return ApprovalWaitResult{}, ctx.Err()
 	}
 }
 
