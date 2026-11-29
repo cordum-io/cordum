@@ -14,14 +14,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 - Edge agentd: when a hook call stops waiting for an evaluation it shares with identical calls, nothing more is written to its event buffer after it returns (task-e515dc32).
 
-- Job approvals compare the full policy identity, including policy bundles,
-  when checking for drift. Pending approvals re-check current policy after
-  drift, and approved jobs re-check it at dispatch: a current deny stops the
-  job, and an approval satisfies an approval requirement only under the same
-  policy identity. Upgrade: existing approvals are re-checked at their next
-  dispatch; if the policy changed and still requires approval, the job returns
-  to approval. No configuration changes are required (M1-R09B).
-
 - Safety kernel: graceful shutdown now also stops the admin HTTP server, and
   `safetykernel.RunWithEntitlementsContext` runs the kernel until its context
   is cancelled, so gateway tests stop the in-process kernels they start
@@ -83,8 +75,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   Bundle comments and installation timestamp edits that preserve merge order
   no longer change the identity. On upgrade, every active snapshot changes once;
   file-only deployments gain a `|cfg:` suffix. Request pending Edge approvals
-  bound to the old snapshot again. Where no policy file is configured, pending
-  job approvals are re-checked against current policy when approved. Keep
+  bound to the old snapshot again. For pending job approvals, see the
+  job-approval upgrade note under Breaking changes below. Keep
   `OUTPUT_SCANNERS_PATH` content identical across kernel replicas (task-e8c671bc).
 
 - Scheduler (CAP-PRODUCTION profile): a bus message whose earlier delivery did
@@ -328,6 +320,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - OpenAPI: `PUT /api/v1/policy/output/rules/{id}` (`upsertOutputRule`) now describes what the gateway does. It enables or disables an existing output rule, takes a body with only `enabled`, and returns the rule id, `enabled`, `bundle_id` and `updated_at`. The spec lists its `403` and `404` responses, its `409` (`POLICY_SIGNING_REQUIRED` when, under enforce, the stored bundle holding the rule does not verify; `POLICY_VERSION_CONFLICT` when the policy changed during the write) and its `503` (`POLICY_SIGNING_REQUIRED` when, under enforce, no trusted policy signing key resolves). The regenerated dashboard, TypeScript and Python clients type the body and result as `OutputRuleToggleRequest` and `OutputRuleToggleResult` (task-8823f912).
 
 ### Breaking changes
+
+- Job approvals compare the full policy identity. After any identity change,
+  including policy bundle edits, the reconciler's next sweep invalidates every
+  job still waiting for approval, including workflow approval gates. These jobs
+  end `DENIED` without dispatch; requesters must resubmit. A job approved before
+  that sweep is re-checked at dispatch.
+  Approved jobs now request a fresh Safety Kernel decision at dispatch. A current
+  deny prevents dispatch, and an approval satisfies an approval requirement only
+  under the same policy identity. If changed policy still requires approval, the
+  job returns to approval. When the kernel is unavailable, the configured input
+  fail mode applies: requeue, or scoped fail-open with a bypass label where
+  permitted. Review `scheduler.input_fail_mode` and
+  `scheduler.input_fail_open_scope` for kernel outages.
+  Upgrade: the snapshot change in task-e8c671bc changes every active snapshot
+  once, so the first reconciler sweep invalidates every job approval pending at
+  upgrade. Decide pending approvals before upgrading, or expect resubmissions
+  (task-87c1aae1).
 
 - Policy publish, bundle PUT and global policy PUT now reject candidates with
   invalid input/output decisions, unsafe or uncompilable patterns, or invalid
