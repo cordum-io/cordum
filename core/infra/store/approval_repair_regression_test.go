@@ -9,8 +9,36 @@ import (
 	"github.com/cordum/cordum/core/infra/config"
 	"github.com/cordum/cordum/core/model"
 	"github.com/cordum/cordum/core/policylabels"
+	capsdk "github.com/cordum/cordum/core/protocol/capsdk"
 	pb "github.com/cordum/cordum/core/protocol/pb/v1"
 )
+
+func TestClassifyApprovalRepair_OverlayOnlySnapshotChangeNeedsFreshDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name, topic, asserted, stored string
+		want                          ApprovalRepairKind
+	}{
+		{"overlay_changed", "job.default", "base|cfg:a", "base|cfg:b", ApprovalRepairNone},
+		{"unchanged", "job.default", "base|cfg:a", "base|cfg:a", ApprovalRepairApplyApprovedResolution},
+		{"workflow_gate", capsdk.SubjectWorkflowApprovalGate, "base|cfg:a", "base|cfg:b", ApprovalRepairApplyApprovedResolution},
+		{"missing_label", "job.default", "", "base|cfg:a", ApprovalRepairNone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := ClassifyApprovalRepair(ApprovalRepairSnapshot{
+				State: model.JobStateApproval, Topic: tc.topic,
+				Request:        &pb.JobRequest{Topic: tc.topic, Labels: map[string]string{"approval_snapshot": tc.asserted}},
+				SafetyRecord:   model.SafetyDecisionRecord{PolicySnapshot: tc.stored},
+				ApprovalRecord: ApprovalRecord{Decision: model.ApprovalDecisionApprove, Status: model.ApprovalStatusApproved},
+			}, ApprovalRepairClassifyOptions{})
+			if plan.Kind != tc.want {
+				t.Fatalf("repair kind = %q, want %q", plan.Kind, tc.want)
+			}
+			if tc.want == ApprovalRepairNone && plan.Reason != "approval was granted under a different policy snapshot than the stored decision; it needs a fresh human decision" {
+				t.Fatalf("unexpected refusal reason: %q", plan.Reason)
+			}
+		})
+	}
+}
 
 // Regression guards for task-3527fdc5: single-step approval workflow
 // was auto-invalidated as stale_request on a fresh deployment. Root
