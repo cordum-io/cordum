@@ -40,14 +40,19 @@ func loadTrustFile(path string, depth int) (*Verifier, error) {
 		return nil, err
 	}
 	trust := Trust{Keys: policysign.NewTrustStore(), Issuers: make(map[string]string), MaxDelegationDepth: depth}
+	seen := make(map[string]int)
 	for i, line := range strings.Split(string(data), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
 			continue
 		}
+		if first, ok := seen[fields[0]]; ok {
+			return nil, fmt.Errorf("%s: line %d: key_id: repeats line %d", path, i+1, first)
+		}
 		if err := addTrustLine(&trust, fields); err != nil {
 			return nil, fmt.Errorf("%s: line %d: %w", path, i+1, err)
 		}
+		seen[fields[0]] = i + 1
 	}
 	if trust.Keys.Len() == 0 {
 		return nil, fmt.Errorf("%s: line 0: trust: %w", path, ErrEmptyTrust)

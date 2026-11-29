@@ -137,3 +137,32 @@ func TestOpenTrustFileBindsIssuers(t *testing.T) {
 		assertVerifyReason(t, f.current, key.envelope(t), want, now, UnknownKey)
 	}
 }
+
+func TestOpenTrustFileRejectsCollisions(t *testing.T) {
+	a := trustKey{"grant-a", "issuer-a", 1}
+	cases := []struct{ name, first, second string }{
+		{"same-key", a.line(), a.line()},
+		{"different-key", a.line(), (trustKey{"grant-a", "issuer-b", 2}).line()},
+		{"indent", a.line(), "\t" + a.line()},
+		{"case-alias", a.line(), (trustKey{"GRANT-A", "issuer-b", 2}).line()},
+		{"unicode-alias", (trustKey{"grant-k", "issuer-a", 1}).line(), (trustKey{"grant-K", "issuer-b", 2}).line()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := trustPath(t, tc.first+"# gap\n"+tc.second)
+			f, err := OpenTrustFile(path, 0)
+			if f != nil || err == nil {
+				t.Fatalf("trust=%v err=%v; want nil trust and collision error", f, err)
+			}
+			parts := []string{path, "line 3", "key_id"}
+			if tc.name != "case-alias" && tc.name != "unicode-alias" {
+				parts = append(parts, "line 1")
+			}
+			for _, part := range parts {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("error %q missing %q", err, part)
+				}
+			}
+		})
+	}
+}
