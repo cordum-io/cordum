@@ -71,11 +71,13 @@ func rejectionCases() []struct {
 		{"name_path", "invalid_name", func(f *fixture) { f.op.Objects[0].Name = "../escape" }},
 		{"namespace_path", "invalid_name", func(f *fixture) { f.op.Namespace = "../escape"; f.cfg.AllowedNamespaces = []string{"../escape"} }},
 		{"manifest_size", "manifest_too_large", func(f *fixture) { f.cfg.MaxManifestBytes = f.op.Manifest.SizeBytes - 1 }},
+		{"actual_manifest_size", "manifest_too_large", func(f *fixture) { f.cfg.MaxManifestBytes = f.op.Manifest.SizeBytes - 1; f.op.Manifest.SizeBytes-- }},
 		{"digest", "digest_mismatch", func(f *fixture) { f.op.Manifest.SHA256 = strings.Repeat("0", 64) }},
 		{"digest_case", "digest_mismatch", func(f *fixture) { f.op.Manifest.SHA256 = strings.ToUpper(f.op.Manifest.SHA256) }},
 		{"byte_length", "digest_mismatch", func(f *fixture) { f.op.Manifest.SizeBytes++ }},
 		{"declared_count", "too_many_objects", func(f *fixture) { f.cfg.MaxObjects = 1 }},
 		{"manifest_count", "too_many_objects", func(f *fixture) { f.cfg.MaxObjects = 2; f.setManifest(fixtureManifest + "---\n" + fixtureManifest) }},
+		{"stop_at_extra_document", "too_many_objects", func(f *fixture) { f.cfg.MaxObjects = 2; f.setManifest(fixtureManifest + "---\nmetadata: [") }},
 		{"malformed_yaml", "malformed_manifest", func(f *fixture) { f.setManifest("metadata: [") }},
 		{"duplicate_yaml", "malformed_manifest", func(f *fixture) {
 			f.setManifest(strings.Replace(fixtureManifest, "  name: app", "  name: app\n  name: other", 1))
@@ -97,6 +99,9 @@ func rejectionCases() []struct {
 		}},
 		{"missing_namespace", "object_namespace", func(f *fixture) { f.setManifest(strings.Replace(fixtureManifest, "  namespace: prod\n", "", 1)) }},
 		{"namespace_case", "object_namespace", func(f *fixture) { f.setManifest(strings.Replace(fixtureManifest, "namespace:", "Namespace:", 1)) }},
+		{"namespace_type", "object_namespace", func(f *fixture) {
+			f.setManifest(strings.Replace(fixtureManifest, "namespace: prod", "namespace: 1", 1))
+		}},
 		{"set", "object_set_mismatch", func(f *fixture) { f.op.Objects[0].Name = "other" }},
 		{"declared_duplicate", "object_set_mismatch", func(f *fixture) { f.op.Objects = append(f.op.Objects, f.op.Objects[0]) }},
 		{"manifest_duplicate", "object_set_mismatch", func(f *fixture) { f.setManifest(fixtureManifest + "---\n" + fixtureManifest) }},
@@ -139,5 +144,10 @@ func TestBadConfig(t *testing.T) {
 		f := validFixture()
 		mutate(&f.cfg)
 		requireReason(t, Validate(f.cfg, f.op, f.manifest), "config")
+		action, err := CanonicalAction(f.cfg, f.op, f.manifest)
+		requireReason(t, err, "config")
+		if action != nil {
+			t.Fatal("bad config released action")
+		}
 	}
 }
