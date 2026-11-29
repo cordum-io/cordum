@@ -6,6 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- `core/execgrant` Verify authenticates signed grants against the executor's context; no service calls it yet, and revocation, authority epochs, usage counts and operator ceilings are not checked.
 - Typed `core/k8sapply` v1 proposal validation and canonical grant-action parameters; executes nothing and is not yet used by any service.
 
 - Add a qualification pin manifest schema, writer, validator, and image-digest comparison library; no qualification was run.
@@ -14,6 +15,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   at each append, in the store and the cordumctl governance helper (task-f6a68292).
 
 ### Fixed
+
+- Docs: distinguish replay admission from completion and bound processed-marker and lease guarantees; neither promises exactly-once external effects.
+
+- Approval repair binds the full policy identity: an approved job sent back to
+  approval by an overlay-only policy change waits for a new human decision
+  instead of being requeued by the reconciler (task-48e270e0).
 
 - A schema re-registered while a delete of the same id runs keeps its index entry, so `GET /api/v1/schemas` still lists it (task-b618a94a).
 
@@ -327,6 +334,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   or unsafe pattern, now returns 400 `POLICY_VALIDATION_FAILED` and stores
   nothing. Shadows stored earlier are not re-validated. No configuration
   needs review (task-f7d6c906).
+
+- Approval decisions require a writable policy audit log (config-service Redis).
+  Rejecting a job returns 500 and leaves it awaiting approval if its audit entry
+  cannot be stored. Edge approve and reject store a policy audit entry with
+  resource_type `edge_approval`, listed by `GET /api/v1/policy/audit`, before the
+  decision takes effect; if storage fails, the call returns 500 and the approval
+  stays pending and unclaimable. Operators should watch the
+  "policy audit entry not persisted" ERROR log. No configuration change is
+  needed (task-698412c9).
 
 - Safety Kernel output and content scanning: a scan whose finding limit (10
   per pattern, 32 per scanner, 32 per rule) drops matches now reports itself
@@ -707,8 +723,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   `DeleteContext`, `PutResult` and `GetResult`) keep a caller's context
   deadline, whether longer or shorter than 2s, and apply their 2s default
   only to a context without a deadline (task-46ad2f61).
+- Docs: the policy-authority snapshot section and output-policy scanner definitions describe the kernel's effective-policy snapshot and the identical-scanner-file requirement across kernel replicas (task-9cf5a7b5).
 - Docs: the Safety Kernel reload section and MCP policy-bundle tool page now describe whole-candidate policy validation and the last known-good policy on a rejected reload (task-eb096e08).
 
+- Docs: the scheduler-internals approval flow and the approval troubleshooting tables now describe the fresh Safety Kernel decision at dispatch and the `DENIED` outcome when a policy change invalidates a waiting approval (task-43dd48e1).
 - Docs: Edge overview, Claude Code, CLI and runbook outage statements now follow
   the failure and partition behavior contract's measured hook and Gateway probes.
   The P0 decision table is labeled design intent; agentd Gateway-outage handling
