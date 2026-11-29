@@ -3,15 +3,18 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/cordum/cordum/core/configsvc"
 	"github.com/cordum/cordum/core/controlplane/gateway/auth"
 	"github.com/cordum/cordum/core/controlplane/gateway/policybundles"
+	"github.com/cordum/cordum/core/controlplane/scheduler"
 	"github.com/cordum/cordum/core/controlplane/workercredentials"
 	"github.com/cordum/cordum/core/infra/config"
 	"github.com/cordum/cordum/core/infra/store"
@@ -24,12 +27,20 @@ const adminAuditUserBody = `{"username":"audit-user","password":"Audit-Passw0rd!
 // adminAuditKeyStore records the secret of the last key it created.
 type adminAuditKeyStore struct {
 	*auth.RedisKeyStore
-	raw string
+	raw   string
+	calls int
 }
 
 func (k *adminAuditKeyStore) Create(ctx context.Context, key *auth.ManagedKey, rawSecret string) error {
 	k.raw = rawSecret
+	k.calls++
 	return k.RedisKeyStore.Create(ctx, key, rawSecret)
+}
+
+func (k *adminAuditKeyStore) CreateChild(ctx context.Context, parentID string, key *auth.ManagedKey, rawSecret string) error {
+	k.raw = rawSecret
+	k.calls++
+	return k.RedisKeyStore.CreateChild(ctx, parentID, key, rawSecret)
 }
 
 // adminAuditUsers gives s a Redis user store on plain.
@@ -75,53 +86,48 @@ func TestAdminAudit_CreateUserAnswers500(t *testing.T) {
 	require.NoError(t, err, "the user was created before its entry")
 }
 
-func TestAdminAudit_CreateKeyRevokesUnstoredKey(t *testing.T) {
-	s, _, hooked, plain := auditPersistServer(t)
-	keys := &adminAuditKeyStore{RedisKeyStore: auth.NewRedisKeyStoreFromClient(plain)}
-	s.keyStore = keys
-	sink := &recordingAuditSender{}
-	s.auditExporter = sink
-	logs := adminAuditFail(t, hooked)
-	rec := httptest.NewRecorder()
-	s.handleCreateKey(rec, adminAuditRequest(http.MethodPost, "/api/v1/auth/keys", `{"name":"audit-key"}`))
-
-	requireAuditNotStored(t, rec, logs, "create", "API key not created: its audit entry was not stored")
-	require.NotEmpty(t, keys.raw)
-	require.NotContains(t, rec.Body.String(), keys.raw)
-	require.NotContains(t, rec.Body.String(), "secret")
-	_, err := keys.ValidateKey(context.Background(), keys.raw)
-	require.ErrorIs(t, err, auth.ErrInvalidKey, "the unaudited key still authenticates")
-	require.Empty(t, sink.events)
-}
-
-func TestAdminAudit_SetConfigAnswers500(t *testing.T) {
-	s, _, hooked, _ := auditPersistServer(t)
-	logs := adminAuditFail(t, hooked)
-	rec := httptest.NewRecorder()
-	s.handleSetConfig(rec, adminAuditRequest(http.MethodPost, "/api/v1/config",
-		`{"scope":"system","scope_id":"default","data":{"audit_probe":"on"}}`))
-
-	requireAuditNotStored(t, rec, logs, "set", "config set but its audit entry was not stored")
-}
-
-func TestAdminAudit_RevokeKeyStillRevokes(t *testing.T) {
-	s, _, hooked, plain := auditPersistServer(t)
-	keys := auth.NewRedisKeyStoreFromClient(plain)
-	s.keyStore = keys
-	raw, err := auth.GenerateRawKey()
-	require.NoError(t, err)
-	mk := &auth.ManagedKey{Name: "audit-revoke", Tenant: "default", Scopes: []string{}, CreatedAt: time.Now().UTC()}
-	require.NoError(t, keys.Create(context.Background(), mk, raw))
-	logs := adminAuditFail(t, hooked)
-	req := adminAuditRequest(http.MethodDelete, "/api/v1/auth/keys/"+mk.ID, "")
-	req.SetPathValue("id", mk.ID)
-	rec := httptest.NewRecorder()
-	s.handleRevokeKey(rec, req)
-
-	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
-	require.Len(t, auditPersistErrors(logs, "revoke"), 1)
-	_, err = keys.ValidateKey(context.Background(), raw)
-	require.ErrorIs(t, err, auth.ErrInvalidKey)
+func TestKeyAuditAdmission(t *testing.T) {
+	for _, child := range []bool{false, true} {
+		for _, fail := range []bool{false, true} {
+			t.Run(fmt.Sprintf("child=%t/fail=%t", child, fail), func(t *testing.T) {
+				s, mr, hooked, plain := auditPersistServer(t)
+				keys := &adminAuditKeyStore{RedisKeyStore: auth.NewRedisKeyStoreFromClient(plain)}
+				s.keyStore = keys
+				req := adminAuditRequest(http.MethodPost, "/api/v1/auth/keys", `{"name":"audit-key","scopes":["jobs:read"]}`)
+				if child {
+					parent := &auth.ManagedKey{Name: "parent", Tenant: "default", Scopes: []string{"jobs:read"}}
+					raw, err := auth.GenerateRawKey()
+					require.NoError(t, err)
+					require.NoError(t, keys.RedisKeyStore.Create(context.Background(), parent, raw))
+					ac := auth.FromRequest(req)
+					ac.AuthSource, ac.KeyID, ac.APIKey = auth.AuthSourceAPIKey, parent.ID, raw
+				}
+				before := mr.Keys()
+				sink := &recordingAuditSender{}
+				s.auditExporter = sink
+				if fail {
+					adminAuditFail(t, hooked)
+				}
+				rec := httptest.NewRecorder()
+				s.handleCreateKey(rec, req)
+				if fail {
+					require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+					require.Zero(t, keys.calls, "no create call, even one compensated by revoke")
+					require.Equal(t, before, mr.Keys(), "no key or index created")
+					require.NotContains(t, rec.Body.String(), "secret")
+					require.Empty(t, sink.events)
+					return
+				}
+				require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+				require.Equal(t, 1, keys.calls)
+				key, err := keys.ValidateKey(context.Background(), keys.raw)
+				require.NoError(t, err)
+				entry := requireAdminEvidence(t, s, "create", "api_key", key.ID, keys.raw)
+				require.Contains(t, entry.Message, "authorize create")
+				require.Len(t, sink.events, 2)
+			})
+		}
+	}
 }
 
 func TestAdminAudit_CreateUserStoresAndExportsEntry(t *testing.T) {
@@ -188,24 +194,213 @@ func TestAdminAudit_DrainPoolStillDrains(t *testing.T) {
 	require.Equal(t, config.PoolStatusDraining, poolMap["audit-pool"].EffectiveStatus())
 }
 
-func TestAdminAudit_RotateWorkerCredentialIssuesNothing(t *testing.T) {
-	s, _, hooked, _ := auditPersistServer(t)
-	ctx := context.Background()
-	old, err := s.workerCredentialStore.Create(ctx, workercredentials.IssueInput{TenantID: "default", WorkerID: "worker-audit", CreatedBy: "admin"})
-	require.NoError(t, err)
-	before, err := s.workerCredentialStore.Get(ctx, "default", "worker-audit")
-	require.NoError(t, err)
-	logs := adminAuditFail(t, hooked)
-	rec := httptest.NewRecorder()
-	s.handleCreateWorkerCredential(rec, adminAuditRequest(http.MethodPost, "/api/v1/workers/credentials", `{"worker_id":"worker-audit"}`))
+func TestCredentialAuditAdmission(t *testing.T) {
+	for _, rotate := range []bool{false, true} {
+		for _, fail := range []bool{false, true} {
+			t.Run(fmt.Sprintf("rotate=%t/fail=%t", rotate, fail), func(t *testing.T) {
+				s, mr, hooked, plain := auditPersistServer(t)
+				s.workerCredentialStore = workercredentials.NewService(configsvc.NewFromClient(plain))
+				ctx := context.Background()
+				action, status, oldToken := "create", http.StatusCreated, ""
+				if rotate {
+					old, err := s.workerCredentialStore.Create(ctx, workercredentials.IssueInput{TenantID: "default", WorkerID: "worker-audit", CreatedBy: "admin"})
+					require.NoError(t, err)
+					action, status, oldToken = "rotate", http.StatusOK, old.Token
+				}
+				before := auditPersistKeyspace(t, mr)
+				sink, bus := &recordingAuditSender{}, &stubBus{}
+				s.auditExporter, s.bus = sink, bus
+				if fail {
+					adminAuditFail(t, hooked)
+				}
+				rec := httptest.NewRecorder()
+				s.handleCreateWorkerCredential(rec, adminAuditRequest(http.MethodPost, "/api/v1/workers/credentials", `{"worker_id":"worker-audit"}`))
+				if fail {
+					require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+					require.Equal(t, before, auditPersistKeyspace(t, mr), "record and indexes unchanged")
+					require.NotContains(t, rec.Body.String(), "token")
+					require.Empty(t, sink.events)
+					require.Empty(t, bus.published)
+					if rotate {
+						_, ok, err := s.workerCredentialStore.Verify(ctx, "worker-audit", oldToken)
+						require.NoError(t, err)
+						require.True(t, ok, "old credential still verifies")
+					}
+					return
+				}
+				require.Equal(t, status, rec.Code, rec.Body.String())
+				var issued issueWorkerCredentialResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &issued))
+				_, ok, err := s.workerCredentialStore.Verify(ctx, "worker-audit", issued.Token)
+				require.NoError(t, err)
+				require.True(t, ok)
+				entry := requireAdminEvidence(t, s, action, "worker_credential", "worker-audit", issued.Token)
+				require.Contains(t, entry.Message, "authorize "+action)
+				require.Len(t, sink.events, 1)
+			})
+		}
+	}
+}
 
-	requireAuditNotStored(t, rec, logs, "rotate", "worker credential not issued: its audit entry was not stored")
-	after, err := s.workerCredentialStore.Get(ctx, "default", "worker-audit")
+func requireAdminEvidence(t *testing.T, s *server, action, resource, id, secret string) policybundles.PolicyAuditEntry {
+	t.Helper()
+	entries, err := s.loadPolicyAudit(context.Background())
 	require.NoError(t, err)
-	require.Equal(t, before, after, "a credential was issued without its entry")
-	_, ok, err := s.workerCredentialStore.Verify(ctx, "worker-audit", old.Token)
+	require.Len(t, entries, 1)
+	entry := entries[0]
+	require.Equal(t, action, entry.Action)
+	require.Equal(t, resource, entry.ResourceType)
+	require.Equal(t, id, entry.ResourceID)
+	require.Equal(t, "default", entry.Tenant)
+	require.Equal(t, "admin", entry.ActorID)
+	require.Equal(t, "admin", entry.Role)
+	require.NotEmpty(t, entry.ID)
+	if secret != "" {
+		encoded, err := json.Marshal(entry)
+		require.NoError(t, err)
+		require.NotContains(t, string(encoded), secret)
+	}
+	return entry
+}
+
+func TestConfigAuditAdmission(t *testing.T) {
+	for _, seeded := range []bool{false, true} {
+		for _, fail := range []bool{false, true} {
+			t.Run(fmt.Sprintf("seeded=%t/fail=%t", seeded, fail), func(t *testing.T) {
+				s, mr, hooked, plain := auditPersistServer(t)
+				if seeded {
+					require.NoError(t, configsvc.NewFromClient(plain).Set(context.Background(), &configsvc.Document{
+						Scope: configsvc.ScopeSystem, ScopeID: "default", Data: map[string]any{"audit_probe": "before"},
+					}))
+				}
+				before := auditPersistKeyspace(t, mr)
+				sink, bus := &recordingAuditSender{}, &stubBus{}
+				s.auditExporter, s.bus = sink, bus
+				if fail {
+					adminAuditFail(t, hooked)
+				}
+				rec := httptest.NewRecorder()
+				s.handleSetConfig(rec, adminAuditRequest(http.MethodPost, "/api/v1/config", `{"audit_probe":"on"}`))
+				if fail {
+					require.Equal(t, before, auditPersistKeyspace(t, mr), "stored document including revision unchanged")
+					require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+					require.Contains(t, rec.Body.String(), "config not set")
+					require.Empty(t, bus.published)
+					require.Empty(t, sink.events)
+					return
+				}
+				require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+				doc, err := s.configSvc.Get(context.Background(), configsvc.ScopeSystem, "default")
+				require.NoError(t, err)
+				require.Equal(t, "on", doc.Data["audit_probe"])
+				entry := requireAdminEvidence(t, s, "set", "config", "system/default", "")
+				require.Contains(t, entry.Message, "authorize set")
+				require.Len(t, sink.events, 1)
+			})
+		}
+	}
+}
+
+func TestConfigAuditRetryPreservesEvidence(t *testing.T) {
+	for _, id := range []string{"default", policybundles.PolicyAuditID} {
+		t.Run(id, func(t *testing.T) {
+			s, _, hooked, plain := auditPersistServer(t)
+			var fired atomic.Bool
+			hooked.AddHook(auditPersistHook{getKey: "cfg:system:" + id, fired: &fired, afterGet: func() {
+				require.NoError(t, configsvc.NewFromClient(plain).SetWithRetry(context.Background(), configsvc.ScopeSystem, id, 3, func(doc *configsvc.Document) error {
+					doc.Data["concurrent"] = "preserved"
+					return nil
+				}))
+			}})
+			rec := httptest.NewRecorder()
+			s.handleSetConfig(rec, adminAuditRequest(http.MethodPost, "/api/v1/config", fmt.Sprintf(`{"scope":"system","scope_id":%q,"data":{"audit_probe":"on"}}`, id)))
+			require.True(t, fired.Load())
+			require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+			doc, err := s.configSvc.Get(context.Background(), configsvc.ScopeSystem, id)
+			require.NoError(t, err)
+			require.Equal(t, "on", doc.Data["audit_probe"])
+			require.Equal(t, "preserved", doc.Data["concurrent"])
+			entry := requireAdminEvidence(t, s, "set", "config", "system/"+id, "")
+			require.Contains(t, entry.Message, "authorize set")
+		})
+	}
+}
+
+func TestR12RevokeEvidence(t *testing.T) {
+	for _, kind := range []string{"api_key", "worker_credential", "worker_session"} {
+		for _, fail := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/fail=%t", kind, fail), func(t *testing.T) {
+				s, _, hooked, plain := auditPersistServer(t)
+				revoke, verify, id, secret := adminRevokeFixture(t, s, plain, kind)
+				sink := &recordingAuditSender{}
+				s.auditExporter = sink
+				logs := storeWriterLogs(t)
+				if fail {
+					hooked.AddHook(auditPersistHook{failKey: auditPersistLogKey})
+				}
+				req := adminAuditRequest(http.MethodDelete, "/revoke", "")
+				req.SetPathValue("id", id)
+				req.SetPathValue("worker_id", id)
+				rec := httptest.NewRecorder()
+				revoke(rec, req)
+				verify()
+				status, exports := http.StatusNoContent, 0
+				if kind == "api_key" {
+					exports = 1
+				}
+				if kind == "worker_session" {
+					status, exports = http.StatusOK, 2
+				}
+				require.Equal(t, status, rec.Code, rec.Body.String())
+				require.NotContains(t, rec.Body.String(), secret)
+				if fail {
+					require.Equal(t, "unavailable", rec.Result().Header.Get("Cordum-Audit-Status"))
+					require.Len(t, auditPersistErrors(logs, "revoke"), 1)
+					require.Empty(t, auditPersistActions(t, s))
+				} else {
+					require.Empty(t, rec.Result().Header.Get("Cordum-Audit-Status"))
+					requireAdminEvidence(t, s, "revoke", kind, id, secret)
+					exports++
+				}
+				require.Len(t, sink.events, exports)
+			})
+		}
+	}
+}
+
+func adminRevokeFixture(t *testing.T, s *server, plain *redis.Client, kind string) (http.HandlerFunc, func(), string, string) {
+	t.Helper()
+	ctx := context.Background()
+	if kind == "api_key" {
+		keys := auth.NewRedisKeyStoreFromClient(plain)
+		s.keyStore = keys
+		raw, err := auth.GenerateRawKey()
+		require.NoError(t, err)
+		key := &auth.ManagedKey{Name: "audit-revoke", Tenant: "default", Scopes: []string{}, CreatedAt: time.Now().UTC()}
+		require.NoError(t, keys.Create(ctx, key, raw))
+		return s.handleRevokeKey, func() {
+			_, err := keys.ValidateKey(ctx, raw)
+			require.ErrorIs(t, err, auth.ErrInvalidKey)
+		}, key.ID, raw
+	}
+	issuer := wireSessionIssuer(t, s)
+	token, _, err := issuer.Issue(ctx, "worker-audit", "default", "v1")
 	require.NoError(t, err)
-	require.True(t, ok, "the old token stopped verifying")
+	verify := func() {
+		_, err := issuer.Verify(ctx, token, true)
+		require.ErrorIs(t, err, scheduler.ErrSessionTokenRevoked)
+	}
+	if kind == "worker_session" {
+		return s.handleRevokeWorkerSession, verify, "worker-audit", token
+	}
+	issued, err := s.workerCredentialStore.Create(ctx, workercredentials.IssueInput{TenantID: "default", WorkerID: "worker-audit", CreatedBy: "admin"})
+	require.NoError(t, err)
+	return s.handleDeleteWorkerCredential, func() {
+		verify()
+		_, ok, err := s.workerCredentialStore.Verify(ctx, "worker-audit", issued.Token)
+		require.NoError(t, err)
+		require.False(t, ok)
+	}, "worker-audit", issued.Token
 }
 
 func TestAdminAudit_CreateAgentAnswers500(t *testing.T) {
