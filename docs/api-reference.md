@@ -725,7 +725,7 @@ All endpoints require admin role. Entitlement-gated by `SIEMExport` or `AuditExp
 
 ## 3.7 Legal Hold
 
-Per-tenant immutable retention holds on audit data. All endpoints require admin role and `LegalHold` entitlement.
+Per-tenant retention holds on audit data; a hold stays active until it is released ([CLM-060](contract/claims.yaml), status supported). All endpoints require admin role and `LegalHold` entitlement.
 
 ### POST `/api/v1/audit/legal-hold`
 

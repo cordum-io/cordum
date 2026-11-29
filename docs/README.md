@@ -86,7 +86,7 @@ variables from your shell.
 | [AGENT_PROTOCOL.md](AGENT_PROTOCOL.md) | CAP bus protocol and pointer semantics |
 | [CORE.md](CORE.md) | Core libraries technical reference |
 | [adr/](adr/) | Architecture Decision Records (ADRs) |
-| [adr/001-safety-before-dispatch.md](adr/001-safety-before-dispatch.md) | ADR: Policy-before-dispatch guarantee, <5ms p99 |
+| [adr/001-safety-before-dispatch.md](adr/001-safety-before-dispatch.md) | ADR: Policy evaluation before dispatch (<5ms p99 is an unmeasured design target) |
 | [adr/002-context-pointers.md](adr/002-context-pointers.md) | ADR: Context pointers vs inline payloads on bus |
 | [adr/003-redis-nats-split.md](adr/003-redis-nats-split.md) | ADR: Redis as state store + NATS as message bus |
 | [adr/004-inline-vs-dispatch-steps.md](adr/004-inline-vs-dispatch-steps.md) | ADR: Workflow inline vs dispatch step types |

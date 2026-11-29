@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -431,18 +433,29 @@ func (s *keywordScanner) scan(content []byte, capped bool) scanResult {
 	text := strings.ToLower(string(content))
 	sink := findingSink{capped: capped}
 	for _, kw := range s.keywords {
+		originalPos, foldedPos := 0, 0
+		originalOffset := func(target int) int {
+			for foldedPos < target {
+				r, size := utf8.DecodeRune(content[originalPos:])
+				originalPos += size
+				foldedPos += utf8.RuneLen(unicode.ToLower(r))
+			}
+			return originalPos
+		}
 		for idx := 0; idx < len(text); {
 			pos := strings.Index(text[idx:], kw.lower)
 			if pos < 0 {
 				break
 			}
 			absPos := idx + pos
+			start := originalOffset(absPos)
+			end := originalOffset(absPos + len(kw.lower))
 			if !sink.add(outputFinding{
 				Type:           "keyword_match",
 				Severity:       kw.severity,
 				Detail:         "keyword matched: " + kw.original,
-				Offset:         int64(absPos),
-				Length:         int64(len(kw.lower)),
+				Offset:         int64(start),
+				Length:         int64(end - start),
 				Scanner:        s.Name(),
 				Confidence:     1.0,
 				MatchedPattern: truncateFinding(kw.original, 160),
