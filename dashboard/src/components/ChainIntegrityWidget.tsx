@@ -21,6 +21,7 @@ import {
 } from "../hooks/useAuditVerify";
 import { useVerificationStore } from "../state/verification";
 import { useIsAdmin } from "../hooks/usePermission";
+import { auditDisplayState, AUDIT_GAP_LABEL, formatHmacActivation, isAuditFailureGap } from "../hooks/useAuditChainVerify";
 
 // ---------------------------------------------------------------------------
 // ChainIntegrityWidget
@@ -44,6 +45,8 @@ type WidgetState =
   | "error"
   | "not_checked"
   | "ok"
+  | "hash_only"
+  | "unavailable"
   | "partial"
   | "compromised";
 
@@ -59,7 +62,7 @@ interface Tone {
 
 const TONES: Record<Tone["tone"], Tone> = {
   success: {
-    badge: "VERIFIED",
+    badge: "Authenticated",
     tone: "success",
     accentClass: "bg-success",
     bgTintClass: "bg-success/5",
@@ -96,6 +99,14 @@ const TONES: Record<Tone["tone"], Tone> = {
   },
 };
 
+function widgetTone(state: WidgetState): Tone {
+  const tone = TONES[state === "ok" ? "success" : state === "compromised" ? "danger"
+    : state === "partial" || state === "unavailable" ? "warning" : "muted"];
+  const badge = state === "hash_only" ? "Hash-chain only"
+    : state === "unavailable" ? "Authentication unavailable" : tone.badge;
+  return { ...tone, badge };
+}
+
 export interface ChainIntegrityWidgetProps {
   tenant: string;
   className?: string;
@@ -121,7 +132,7 @@ export function deriveWidgetState(input: {
   if (input.isLoading && !input.data) return "loading";
   if (input.isError && !input.data) return "error";
   if (!input.data) return "not_checked";
-  return input.data.status;
+  return auditDisplayState(input.data);
 }
 
 export interface GapSummary {
@@ -129,11 +140,14 @@ export interface GapSummary {
   hashMismatch: number;
   outOfOrder: number;
   retentionTrimmed: number;
+  hmacMissing: number;
+  hmacMismatch: number;
+  hmacUnverified: number;
   tamperTotal: number;
   minTamperSeq: number | null;
   maxTamperSeq: number | null;
-  minAnySeq: number | null;
-  maxAnySeq: number | null;
+  minIssueSeq: number | null;
+  maxIssueSeq: number | null;
 }
 
 export function summariseGaps(gaps: AuditVerifyGap[]): GapSummary {
@@ -141,10 +155,13 @@ export function summariseGaps(gaps: AuditVerifyGap[]): GapSummary {
   let hashMismatch = 0;
   let outOfOrder = 0;
   let retentionTrimmed = 0;
+  let hmacMissing = 0;
+  let hmacMismatch = 0;
+  let hmacUnverified = 0;
   let minTamperSeq: number | null = null;
   let maxTamperSeq: number | null = null;
-  let minAnySeq: number | null = null;
-  let maxAnySeq: number | null = null;
+  let minIssueSeq: number | null = null;
+  let maxIssueSeq: number | null = null;
   for (const g of gaps) {
     switch (g.type) {
       case "missing":
@@ -159,38 +176,43 @@ export function summariseGaps(gaps: AuditVerifyGap[]): GapSummary {
       case "retention_trimmed":
         retentionTrimmed += 1;
         break;
+      case "hmac_missing": hmacMissing += 1; break;
+      case "hmac_mismatch": hmacMismatch += 1; break;
+      case "hmac_unverified": hmacUnverified += 1; break;
     }
-    const isTamper =
-      g.type === "missing" ||
-      g.type === "hash_mismatch" ||
-      g.type === "out_of_order";
+    const isTamper = isAuditFailureGap(g);
     if (isTamper) {
       if (minTamperSeq === null || g.at_seq < minTamperSeq) minTamperSeq = g.at_seq;
       if (maxTamperSeq === null || g.at_seq > maxTamperSeq) maxTamperSeq = g.at_seq;
     }
-    if (minAnySeq === null || g.at_seq < minAnySeq) minAnySeq = g.at_seq;
-    if (maxAnySeq === null || g.at_seq > maxAnySeq) maxAnySeq = g.at_seq;
+    if (g.type !== "retention_trimmed") {
+      if (minIssueSeq === null || g.at_seq < minIssueSeq) minIssueSeq = g.at_seq;
+      if (maxIssueSeq === null || g.at_seq > maxIssueSeq) maxIssueSeq = g.at_seq;
+    }
   }
   return {
     missing,
     hashMismatch,
     outOfOrder,
     retentionTrimmed,
-    tamperTotal: missing + hashMismatch + outOfOrder,
+    hmacMissing, hmacMismatch, hmacUnverified,
+    tamperTotal: missing + hashMismatch + outOfOrder + hmacMissing + hmacMismatch,
     minTamperSeq,
     maxTamperSeq,
-    minAnySeq,
-    maxAnySeq,
+    minIssueSeq,
+    maxIssueSeq,
   };
 }
 
 export function buildAuditDrillDownHref(summary: GapSummary): string {
-  if (summary.minTamperSeq === null || summary.maxTamperSeq === null) {
+  const first = summary.minIssueSeq;
+  const last = summary.maxIssueSeq;
+  if (first === null || last === null) {
     return "/audit";
   }
   const params = new URLSearchParams();
-  params.set("seqFrom", String(summary.minTamperSeq));
-  params.set("seqTo", String(summary.maxTamperSeq));
+  params.set("seqFrom", String(first));
+  params.set("seqTo", String(last));
   return `/audit?${params.toString()}`;
 }
 
@@ -359,9 +381,8 @@ export function ChainIntegrityWidget({
   const data = query.data!;
   const s = summary!;
   const drillDownHref = buildAuditDrillDownHref(s);
-  const toneKey: Tone["tone"] =
-    state === "ok" ? "success" : state === "partial" ? "warning" : "danger";
-  const tone = TONES[toneKey];
+  const tone = widgetTone(state);
+  const toneKey = tone.tone;
   const broken = state === "compromised";
 
   return (
@@ -396,17 +417,11 @@ export function ChainIntegrityWidget({
             tone.badgeClass,
           )}
           role="status"
-          aria-label={
-            state === "ok"
-              ? "Audit chain verified"
-              : state === "partial"
-                ? "Audit chain partially verified, older events trimmed by retention"
-                : "Audit chain integrity check FAILED. Tampering detected."
-          }
+          aria-label={tone.badge}
         >
           {state === "ok" ? (
             <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-          ) : state === "partial" ? (
+          ) : state !== "compromised" ? (
             <ShieldQuestion className="h-3.5 w-3.5" aria-hidden="true" />
           ) : (
             <AlertOctagon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -426,7 +441,7 @@ export function ChainIntegrityWidget({
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 sm:items-end">
           <div>
             <p className="text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
-              Verified events
+              Hash linkage
             </p>
             <p className="mt-1 font-display text-3xl font-semibold leading-none text-ink tabular-nums">
               {data.verified_events}
@@ -441,7 +456,14 @@ export function ChainIntegrityWidget({
             retentionWindowHours={data.retention_window_hours}
           />
         </div>
+        <AuthenticationSummary data={data} />
         <StateFootnote state={state} summary={s} />
+        {s.hmacUnverified > 0 && (
+          <p className="mt-2 text-xs text-warning">
+            {s.hmacUnverified} authentication gap(s): required key unavailable.
+            {" "}<Link to={drillDownHref} className="underline">Review in Audit Log</Link>
+          </p>
+        )}
       </section>
 
       {/* Compromised-state severity banner */}
@@ -476,6 +498,8 @@ export function ChainIntegrityWidget({
                 {s.outOfOrder > 0 && (
                   <GapStat label="Out of order" value={s.outOfOrder} />
                 )}
+                {s.hmacMissing > 0 && <GapStat label={AUDIT_GAP_LABEL.hmac_missing} value={s.hmacMissing} />}
+                {s.hmacMismatch > 0 && <GapStat label={AUDIT_GAP_LABEL.hmac_mismatch} value={s.hmacMismatch} />}
               </dl>
               {s.minTamperSeq !== null && s.maxTamperSeq !== null && (
                 <p className="mt-3 font-mono text-[11px] text-danger/90">
@@ -565,15 +589,7 @@ function CompactView({
   lastVerifiedTitle,
   className,
 }: CompactViewProps) {
-  const toneKey: Tone["tone"] =
-    state === "ok"
-      ? "success"
-      : state === "partial"
-        ? "warning"
-        : state === "compromised"
-          ? "danger"
-          : "muted";
-  const tone = TONES[toneKey];
+  const tone = widgetTone(state);
   const stateLabel: string =
     state === "loading"
       ? "CHECKING…"
@@ -608,9 +624,10 @@ function CompactView({
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         {data && (
           <span className="font-mono tabular-nums text-foreground">
-            {data.verified_events} of {data.total_events} events
+            {data.verified_events} of {data.total_events} events — hash linkage
           </span>
         )}
+        {data && <AuthenticationSummary data={data} />}
         <span>
           Tenant{" "}
           <span className="font-mono text-foreground">
@@ -818,8 +835,8 @@ function NotCheckedView({
           No recent verification
         </p>
         <p className="mt-1 max-w-sm text-xs text-muted-foreground">
-          Run a chain check to confirm every audit event between the earliest
-          retained seq and now is cryptographically linked and untampered.
+          Run a chain check to inspect hash linkage and authentication evidence
+          for the retained audit events.
         </p>
         {isAdmin ? (
           <div className="mt-4">
@@ -891,6 +908,16 @@ function RetentionCell({
   );
 }
 
+function AuthenticationSummary({ data }: { data: AuditVerifyResult }) {
+  return (
+    <p className="mt-2 text-xs text-muted-foreground">
+      {data.unauthenticated_events ?? "Unknown count of"} events before activation.
+      {" "}HMAC activation: {formatHmacActivation(data.hmac_activated_seq)}.
+      {" "}Authentication applies only to the activated portion.
+    </p>
+  );
+}
+
 function StateFootnote({
   state,
   summary,
@@ -898,11 +925,10 @@ function StateFootnote({
   state: WidgetState;
   summary: GapSummary;
 }) {
-  if (state === "ok") {
+  if (state === "ok" || state === "hash_only") {
     return (
       <p className="mt-3 text-xs text-muted-foreground">
-        All events within the retention window are linked to a valid
-        predecessor hash.
+        Hash linkage does not authenticate events before HMAC activation.
       </p>
     );
   }

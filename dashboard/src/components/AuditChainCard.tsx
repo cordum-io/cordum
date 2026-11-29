@@ -13,6 +13,9 @@ import { Card, CardHeader, CardTitle } from "./ui/Card";
 import { cn, formatRelativeTime } from "../lib/utils";
 import {
   useAuditChainVerify,
+  auditDisplayState,
+  AUDIT_GAP_LABEL,
+  formatHmacActivation,
   type AuditVerifyGap,
   type AuditVerifyResult,
 } from "../hooks/useAuditChainVerify";
@@ -27,7 +30,7 @@ import { useAuditChainUI } from "../state/auditChain";
 // rendering code below stays declarative.
 // ---------------------------------------------------------------------------
 
-type Status = AuditVerifyResult["status"];
+type Status = ReturnType<typeof auditDisplayState>;
 
 interface StatusConfig {
   label: string;
@@ -42,14 +45,14 @@ interface StatusConfig {
 
 const STATUS_CONFIG: Record<Status | "loading" | "error" | "unknown", StatusConfig> = {
   ok: {
-    label: "Chain verified",
+    label: "Authenticated",
     badge: "✓",
     tone: "success",
     Icon: ShieldCheck,
     chainBroken: false,
   },
   compromised: {
-    label: "Tampering detected",
+    label: "Integrity check failed",
     badge: "✗",
     tone: "danger",
     Icon: ShieldAlert,
@@ -61,6 +64,14 @@ const STATUS_CONFIG: Record<Status | "loading" | "error" | "unknown", StatusConf
     tone: "warning",
     Icon: ShieldQuestion,
     chainBroken: false,
+  },
+  hash_only: {
+    label: "Hash-chain only", badge: "○", tone: "muted",
+    Icon: ShieldQuestion, chainBroken: false,
+  },
+  unavailable: {
+    label: "Authentication unavailable", badge: "?", tone: "warning",
+    Icon: ShieldQuestion, chainBroken: false,
   },
   loading: {
     label: "Verifying…",
@@ -106,13 +117,9 @@ const GAP_TONE: Record<AuditVerifyGap["type"], StatusConfig["tone"]> = {
   missing: "danger",
   hash_mismatch: "danger",
   out_of_order: "warning",
-};
-
-const GAP_LABEL: Record<AuditVerifyGap["type"], string> = {
-  retention_trimmed: "retention trimmed",
-  missing: "missing",
-  hash_mismatch: "hash mismatch",
-  out_of_order: "out of order",
+  hmac_missing: "danger",
+  hmac_mismatch: "danger",
+  hmac_unverified: "warning",
 };
 
 // ---------------------------------------------------------------------------
@@ -137,6 +144,9 @@ export function summarizeGaps(gaps: AuditVerifyGap[]): GapBucket[] {
   }
   const order: AuditVerifyGap["type"][] = [
     "hash_mismatch",
+    "hmac_mismatch",
+    "hmac_missing",
+    "hmac_unverified",
     "missing",
     "out_of_order",
     "retention_trimmed",
@@ -166,7 +176,7 @@ export function deriveStatus(input: {
   if (input.isLoading && !input.data) return { key: "loading", data: undefined };
   if (input.isError && !input.data) return { key: "error", data: undefined };
   if (!input.data) return { key: "unknown", data: undefined };
-  return { key: input.data.status, data: input.data };
+  return { key: auditDisplayState(input.data), data: input.data };
 }
 
 // ---------------------------------------------------------------------------
@@ -391,9 +401,11 @@ function SummaryRow({
       <SummaryCell term="Tenant" value={tenantLabel} />
       <SummaryCell term="Last verified" value={lastVerified} />
       <SummaryCell
-        term="Events"
-        value={`${data.verified_events}/${data.total_events} verified`}
+        term="Hash linkage"
+        value={`${data.verified_events}/${data.total_events} events`}
       />
+      <SummaryCell term="Events before activation" value={String(data.unauthenticated_events ?? "Unknown")} />
+      <SummaryCell term="HMAC activation" value={formatHmacActivation(data.hmac_activated_seq)} />
       <SummaryCell term="Seq range" value={seqRange} mono />
       <SummaryCell
         term="Retention boundary"
@@ -448,8 +460,8 @@ function GapDetail({
   if (buckets.length === 0) {
     return (
       <p className="mt-4 rounded-xl border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
-        No gaps observed. Every event between seq {data.first_seq ?? 0} and{" "}
-        {data.last_seq ?? 0} verified against the chain.
+        No gaps reported in seq {data.first_seq ?? 0}…{data.last_seq ?? 0}.
+        Hash linkage alone does not authenticate events.
       </p>
     );
   }
@@ -464,7 +476,7 @@ function GapDetail({
           )}
         >
           <div className="flex items-center justify-between">
-            <span className="font-semibold capitalize">{GAP_LABEL[bucket.type]}</span>
+            <span className="font-semibold capitalize">{AUDIT_GAP_LABEL[bucket.type]}</span>
             <span className="font-mono text-[11px]">
               {bucket.total} {bucket.total === 1 ? "seq" : "seqs"}
             </span>
