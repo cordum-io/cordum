@@ -57,7 +57,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   `hmac_unverified` gap types. Existing chains activate at their first signed
   append after upgrading; earlier events are reported as unauthenticated history.
   Once `CORDUM_AUDIT_HMAC_KEY` is set, keep it configured on every audit writer:
-  subsequent unsigned events are reported as compromised. Dashboard rendering
+  subsequent unsigned events are reported as compromised. Review writer Redis
+  ACLs for `audit:chain-meta:hmac-activation`, outside the `audit:chain:*`
+  namespace: an HMAC-keyed append fails closed if its writer cannot write this
+  key. Dashboard rendering
   of the new fields follows in M1-R11B (M1-R11, task-a9b23672).
 - Scheduler: the deadline sweep re-checks the job's live deadline immediately
   before marking it TIMEOUT, so an extension visible at that check is not
