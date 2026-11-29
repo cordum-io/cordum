@@ -153,7 +153,7 @@ Reload behavior:
 
 - Watch interval defaults to `30s`.
 - Override with `SAFETY_POLICY_RELOAD_INTERVAL` (duration string, for example `10s`, `1m`).
-- When snapshot changes, in-memory policy is replaced and recent snapshots are tracked.
+- Before installing a changed snapshot, the kernel validates the whole policy candidate. An invalid candidate is rejected whole: the last known-good policy and snapshot stay active. Rejection logs `safety-kernel: policy reload failed` and increments `cordum_safety_policy_candidate_rejected_total` once per distinct rejection (deduplication resets after a successful reload); with an audit publisher, it emits a `safety.policy_change` event (action `policy.reload`, decision `rejected`). At startup, an invalid candidate stops the kernel.
 - Snapshot history is stored in Redis list `cordum:safety:snapshots` (LPUSH + LTRIM to 10). All replicas share a single history, so the `ListSnapshots` gRPC call returns consistent results regardless of which replica handles it. If Redis is unavailable, the safety kernel falls back to a per-process in-memory list.
 
 ## 5. Decision Cache

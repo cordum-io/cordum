@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+- Typed `core/k8sapply` v1 proposal validation and canonical grant-action parameters; executes nothing and is not yet used by any service.
+
 - Add a qualification pin manifest schema, writer, validator, and image-digest comparison library; no qualification was run.
 
 - Decision-log index keys expire with `CORDUM_DECISION_LOG_TTL_SECONDS`, refreshed
@@ -12,25 +15,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- A schema re-registered while a delete of the same id runs keeps its index entry, so `GET /api/v1/schemas` still lists it (task-b618a94a).
+
+- Edge agentd: an in-flight evaluation and a cached safe allow are shared only between hook calls with the same `artifact.*` and `kube.*` labels (task-e7eb34a4).
+
 - Edge agentd: when a hook call stops waiting for an evaluation it shares with identical calls, nothing more is written to its event buffer after it returns (task-e515dc32).
 
 - Safety kernel: graceful shutdown now also stops the admin HTTP server, and
   `safetykernel.RunWithEntitlementsContext` runs the kernel until its context
   is cancelled, so gateway tests stop the in-process kernels they start
   (task-1e40998f).
-
-- Safety Kernel: reject the whole policy candidate instead of skipping malformed
-  bundles or input/output rules with invalid decisions, unsafe or uncompilable
-  patterns, invalid scopes, or unknown scanners/detectors. Startup fails on an
-  invalid candidate; reload retains the last known-good policy and records
-  `cordum_safety_policy_candidate_rejected_total` and a `safety.policy_change`
-  audit event with decision `rejected` (once while the rejection is unchanged).
-  Before upgrading, review policy configuration behind
-  `skipping malformed policy fragment`, `skipping input rule`,
-  `skipping output rule`, rejected-pattern,
-  and unknown-scanner warnings: those errors now prevent startup. Bundles over
-  the plan's bundle limit remain skipped and logged as
-  `custom policy bundle skipped by tier limit` (task-38e28b7b).
 
 - Edge sessions: an idempotent replay of `POST /api/v1/edge/sessions` reports `session.assurance_state` from the session's current facts, as get and list do, so a session that has ended or whose heartbeat has lapsed replays as `stale` (task-bb5151fe).
 
@@ -306,6 +300,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Documentation
 
+- Input policy: `docs/safety/decision-thresholds.md` and claim CLM-086 now state that the `require_human` thresholds act only on input deny rules marked `reviewable: true`, and name the tests that cover it (task-4adb51d1).
+
 - Edge observe contract: clarify that reachable governance applies deny, approval and
   throttle decisions, while a Gateway or kernel outage allows with degraded evidence.
   Add observe decision tests and close the matrix's agentd throttle test gap; runtime
@@ -326,6 +322,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Breaking changes
 
+- Safety Kernel output and content scanning: a scan whose finding limit (10
+  per pattern, 32 per scanner, 32 per rule) drops matches now reports itself
+  as saturated and adds a high-severity `scan_saturated` finding. An output
+  rule with decision `redact` whose findings are saturated now returns
+  `quarantine`, so no partly redacted output is released. This includes
+  outputs where several scanners together pass 32 findings. Allow, deny and
+  quarantine rules keep their decision. LLM ingest redaction
+  (`RedactContent`) now masks every match, with no finding limit. An input
+  rule whose keyword scan saturates carries the `scan_saturated` finding.
+  The PII card scanner now checks every card-shaped candidate before
+  applying its limit. New metric: `cordum_safety_scan_saturated_total{scanner}`.
+  Operators should review `redact` output rules that see high-volume output,
+  since those outputs may now be quarantined, and watch the new metric
+  (task-17a1b222).
+
 - Job approvals compare the full policy identity. After any identity change,
   including policy bundle edits, the reconciler's next sweep invalidates every
   job still waiting for approval, including workflow approval gates. These jobs
@@ -342,6 +353,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   once, so the first reconciler sweep invalidates every job approval pending at
   upgrade. Decide pending approvals before upgrading, or expect resubmissions
   (task-87c1aae1).
+
+- Safety Kernel: reject the whole policy candidate instead of skipping malformed
+  bundles or input/output rules with invalid decisions, unsafe or uncompilable
+  patterns, invalid scopes, or unknown scanners/detectors. Startup fails on an
+  invalid candidate; reload retains the last known-good policy and records
+  `cordum_safety_policy_candidate_rejected_total` and a `safety.policy_change`
+  audit event with decision `rejected` (once while the rejection is unchanged).
+  Before upgrading, review policy configuration behind
+  `skipping malformed policy fragment`, `skipping input rule`,
+  `skipping output rule`, rejected-pattern,
+  and unknown-scanner warnings: those errors now prevent startup. Bundles over
+  the plan's bundle limit remain skipped and logged as
+  `custom policy bundle skipped by tier limit` (task-38e28b7b).
 
 - Policy publish, bundle PUT and global policy PUT now reject candidates with
   invalid input/output decisions, unsafe or uncompilable patterns, or invalid
@@ -598,6 +622,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- Edge documentation: scope classifier, agentd and tenant-isolation statements to the recorded contract boundaries and tests.
+
 - JetStream streams take `NATS_JS_MAX_AGE` at bus start. When `CORDUM_SYS` or
   `CORDUM_JOBS` exists with another MaxAge, bus init updates that stream in
   place to the configured value and keeps its messages, sequence numbers and
@@ -675,6 +701,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   `DeleteContext`, `PutResult` and `GetResult`) keep a caller's context
   deadline, whether longer or shorter than 2s, and apply their 2s default
   only to a context without a deadline (task-46ad2f61).
+- Docs: the Safety Kernel reload section and MCP policy-bundle tool page now describe whole-candidate policy validation and the last known-good policy on a rejected reload (task-eb096e08).
+
 - Docs: Edge overview, Claude Code, CLI and runbook outage statements now follow
   the failure and partition behavior contract's measured hook and Gateway probes.
   The P0 decision table is labeled design intent; agentd Gateway-outage handling
@@ -765,6 +793,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   that proxy routing is not qualified, verifier dependency outages are written as not
   measured, and the managed-settings verifier checks its 18 invariants and reports drift
   (M0-07-DOCS-EDGE-2, task-40f56a8f).
+- Docs: the architecture pages (docs/CORE.md, docs/README.md, docs/system_overview.md,
+  docs/scheduler-internals.md, docs/backend_capabilities.md, docs/backend_feature_matrix.md,
+  docs/api-reference.md, docs/edge.md and docs/horizontal-scaling.md) now describe the run
+  timeline, legal holds, Edge capture and export, message delivery and latency figures at the
+  status recorded in docs/contract/claims.yaml (CLM-002, CLM-008, CLM-009, CLM-010, CLM-060,
+  CLM-064, CLM-065). The run timeline is described as keeping its newest 1000 entries, legal
+  holds as releasable, and the latency figures as unmeasured design targets
+  (M0-07-DOCS-ARCH, task-86c1b7d4).
 
 - Docs: the Safety Kernel guide, scheduler internals, configuration reference, production
   runbook, threat model and dashboard page spec now name the settings that select each fail
