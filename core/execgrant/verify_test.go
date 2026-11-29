@@ -405,3 +405,17 @@ func TestUninitializedVerifierDenies(t *testing.T) {
 		assertVerifyReason(t, v, marshal(t, signedGrant(t, g)), expectedGrant(g), time.Unix(g.NotBeforeUnix, 0), UnknownKey)
 	}
 }
+
+func TestVerifyAllRequiredCapabilities(t *testing.T) {
+	g := minimalGrant()
+	g.EnforcementProfile.RequiredCapabilities = []string{"closed-object-set", "immutable-inputs"}
+	b, now := marshal(t, signedGrant(t, g)), time.Unix(g.NotBeforeUnix, 0)
+	want := expectedGrant(g)
+	want.Capabilities = []string{"extra", "immutable-inputs", "closed-object-set"}
+	v := verifierForTest(t)
+	if got, err := v.Verify(b, want, now); err != nil || !proto.Equal(got, g) {
+		t.Fatalf("superset grant=%v, err=%v", got, err)
+	}
+	want.Capabilities = []string{"closed-object-set"}
+	assertVerifyReason(t, v, b, want, now, WrongExecutor)
+}
