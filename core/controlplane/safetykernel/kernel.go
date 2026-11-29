@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -117,6 +118,12 @@ type server struct {
 	// for a topic, it replaces client-supplied risk_tags with authoritative
 	// tags derived from the job content. Prevents risk tag spoofing.
 	tagDeriverRegistry *TagDeriverRegistry
+	// Only startup and the policy-watch goroutine read/write these digests.
+	scannerDigest    string
+	tagDeriverDigest string
+	// Only startup and the policy-watch goroutine access candidate rejection state.
+	policyAuditSender      audit.AuditSender
+	lastCandidateRejection string
 
 	// actionGatePipeline runs deterministic pre-rule action-layer gates
 	// (tenant / file / url / mcp / mutation / provenance) when an
@@ -352,8 +359,17 @@ func serverTransportCredentials(ctx context.Context) (grpc.ServerOption, error) 
 }
 
 // RunWithEntitlements starts the Safety Kernel with an optional shared
-// entitlement resolver. Nil falls back to community defaults.
+// entitlement resolver. Nil falls back to community defaults. It runs until
+// SIGINT or SIGTERM.
 func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementResolver) error {
+	return RunWithEntitlementsContext(context.Background(), cfg, resolver)
+}
+
+// RunWithEntitlementsContext is RunWithEntitlements that also stops when ctx
+// is done. It returns after the gRPC and admin servers have stopped and the
+// background loops have exited. Cancelling ctx stops a running kernel; it
+// does not interrupt boot.
+func RunWithEntitlementsContext(ctx context.Context, cfg *config.Config, resolver *licensing.EntitlementResolver) error {
 	if cfg == nil {
 		cfg = config.Load()
 	}
@@ -370,9 +386,13 @@ func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementReso
 	policySource := policySourceFromEnv(cfg.SafetyPolicyPath)
 	loader := newPolicyLoader(cfg, policySource, resolver)
 	defer loader.Close()
+	scanners, scannerDigest := loadOutputScannersWithDigest()
 	policy, invariants, snapshot, customBundleCount, err := loader.Load(context.Background())
 	if err != nil {
 		return fmt.Errorf("load safety policy: %w", err)
+	}
+	if err := ValidatePolicyCandidate(applyKernelInvariants(policy, invariants), scanners); err != nil {
+		return fmt.Errorf("load safety policy: %w: %w", errInvalidPolicyCandidate, err)
 	}
 
 	var natsBus *bus.NatsBus
@@ -393,7 +413,7 @@ func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementReso
 		return fmt.Errorf("listen %s: %w", cfg.SafetyKernelAddr, err)
 	}
 
-	serverCreds, err := serverTransportCredentials(context.Background())
+	serverCreds, err := serverTransportCredentials(ctx)
 	if err != nil {
 		return err
 	}
@@ -409,21 +429,13 @@ func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementReso
 	}
 	tagRegistry := NewTagDeriverRegistry()
 	registerBuiltinTagDerivers(tagRegistry)
-	// Load deriver registrations from topic registry (pack-installed derivers).
-	// These take precedence over built-in registrations.
-	if loader.configSvc != nil {
-		if entries, err := loadTopicDeriverEntries(context.Background(), loader.configSvc); err != nil {
-			slog.Warn("safety-kernel: failed to load tag derivers from topic registry", "err", err)
-		} else if n := loadTagDeriversFromTopics(tagRegistry, entries); n > 0 {
-			slog.Info("safety-kernel: loaded tag derivers from topic registry", "count", n)
-		}
-	}
 
 	srv := &server{
 		cacheTTL:           parseDurationEnv(envDecisionCacheTTL),
 		cache:              map[string]cacheEntry{},
 		cacheMaxSize:       cacheMax,
-		scanners:           loadOutputScanners(),
+		scanners:           scanners,
+		scannerDigest:      scannerDigest,
 		resultClient:       resultClient,
 		velocityChecker:    newVelocityChecker(resultClient),
 		entitlements:       resolver,
@@ -472,6 +484,7 @@ func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementReso
 	// Gate denials share the shadow audit publisher; without one they are
 	// only logged, and boot does not fail on that.
 	auditSender, auditSenderErr := chooseShadowAuditSender(natsBus)
+	srv.policyAuditSender = actionGateAuditSender(auditSender, auditSenderErr)
 	if err := wireActionGatePipeline(srv, actionGateAuditSender(auditSender, auditSenderErr)); err != nil {
 		return fmt.Errorf("wire action gate pipeline: %w", err)
 	}
@@ -500,6 +513,11 @@ func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementReso
 	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
 	defer lifecycleCancel()
 
+	srv.reloadTagDerivers(lifecycleCtx, loader.configSvc)
+	snapshot, err = srv.policyIdentity(snapshot, policy, invariants)
+	if err != nil {
+		return fmt.Errorf("initial policy identity: %w", err)
+	}
 	if err := srv.setPolicyWithInvariants(lifecycleCtx, policy, invariants, snapshot, customBundleCount); err != nil {
 		return fmt.Errorf("initial policy load: %w", err)
 	}
@@ -556,12 +574,18 @@ func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementReso
 
 	slog.Info("safety-kernel: listening", "addr", cfg.SafetyKernelAddr)
 
-	// Graceful shutdown: on SIGINT/SIGTERM, drain in-flight RPCs then stop.
-	sigCtx, sigStop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	// Graceful shutdown: on SIGINT/SIGTERM or ctx done, drain in-flight RPCs then stop.
+	sigCtx, sigStop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer sigStop()
+	// stopCtx also wakes the shutdown when Serve fails on its own, without
+	// unregistering the signal handler before the drain ends.
+	stopCtx, stopNow := context.WithCancel(sigCtx)
+	defer stopNow()
+	shutdownDone := make(chan struct{})
 
 	go func() {
-		<-sigCtx.Done()
+		defer close(shutdownDone)
+		<-stopCtx.Done()
 		slog.Info("safety-kernel: shutting down gracefully")
 
 		const shutdownTimeout = 15 * time.Second
@@ -602,9 +626,14 @@ func RunWithEntitlements(cfg *config.Config, resolver *licensing.EntitlementReso
 			slog.Warn("safety-kernel: forcing gRPC stop after tracer flush")
 			grpcServer.Stop()
 		}
+		if err := adminSrv.Shutdown(shutdownCtx); err != nil {
+			slog.Warn("safety-kernel: admin server shutdown returned error", "error", err)
+		}
 	}()
 
 	serveErr := grpcServer.Serve(lis)
+	stopNow()
+	<-shutdownDone
 	lifecycleCancel()
 	wg.Wait()
 	if serveErr != nil {
@@ -1051,11 +1080,8 @@ func (s *server) evaluate(ctx context.Context, req *pb.PolicyCheckRequest, metho
 				ruleDecision := pb.DecisionType_DECISION_TYPE_REQUIRE_HUMAN
 				switch rule.decision {
 				case "deny":
-					// Per task-96f931fe architect amendment comment-79a9e609:
-					// downgrade DENY → REQUIRE_HUMAN when the matched finding
-					// falls below the configured severity/confidence floor OR
-					// the request has no ActionDescriptor (prompt-only). DoD #4
-					// authorizes this routing for "truly ambiguous" cases.
+					// Only reviewable rules may route matches below the configured
+					// thresholds (or opted-in prompt-only matches) to approval.
 					if !shouldDowngradeDenyToRequireHuman(rule, findings, input.Action, requireHumanThreshold) {
 						ruleDecision = pb.DecisionType_DECISION_TYPE_DENY
 					}
@@ -1604,33 +1630,28 @@ func (s *server) reloadPolicy(ctx context.Context, loader *policyLoader, trigger
 
 	policy, invariants, snapshot, customBundleCount, err := loader.Load(ctx)
 	if err != nil {
-		if ctx.Err() != nil {
-			return err
-		}
-		slog.Error("safety-kernel: policy reload failed", "err", err, "trigger", trigger)
-		return err
+		return s.policyReloadError(ctx, trigger, err)
+	}
+	entries, deriverDigest := s.candidateTagDerivers(ctx, loader.configSvc)
+	snapshot, err = s.policyIdentityWithDerivers(snapshot, policy, invariants, deriverDigest)
+	if err != nil {
+		return s.policyReloadError(ctx, trigger, err)
 	}
 	s.mu.RLock()
 	current := s.snapshot
 	s.mu.RUnlock()
 	if snapshot != "" && snapshot != current {
+		if err := ValidatePolicyCandidate(applyKernelInvariants(policy, invariants), s.scanners); err != nil {
+			return s.policyReloadError(ctx, trigger, fmt.Errorf("%w: %w", errInvalidPolicyCandidate, err))
+		}
+		s.applyTagDerivers(entries, deriverDigest)
 		if err := s.setPolicyWithInvariants(ctx, policy, invariants, snapshot, customBundleCount); err != nil {
 			slog.Error("safety-kernel: setPolicyWithInvariants failed", "err", err, "trigger", trigger)
 			return err
 		}
 		slog.Info("safety-kernel: policy snapshot updated", "snapshot", snapshot, "trigger", trigger)
 	}
-
-	// Reload tag derivers from topic registry. Pack installs update the
-	// topic registry and publish a config change notification, so this
-	// picks up newly installed pack derivers without a kernel restart.
-	if loader.configSvc != nil && s.tagDeriverRegistry != nil {
-		if entries, err := loadTopicDeriverEntries(ctx, loader.configSvc); err != nil {
-			slog.Warn("safety-kernel: tag deriver reload failed", "err", err, "trigger", trigger)
-		} else if n := loadTagDeriversFromTopics(s.tagDeriverRegistry, entries); n > 0 {
-			slog.Info("safety-kernel: tag derivers reloaded from topic registry", "count", n, "trigger", trigger)
-		}
-	}
+	s.lastCandidateRejection = ""
 	return nil
 }
 
@@ -1824,20 +1845,20 @@ func (l *policyLoader) policyBundleLimit() int64 {
 //     kernelInvariantsBundleKey bundle, or nil when no invariants are
 //     authored. Callers apply this overlay separately via
 //     applyKernelInvariants when constructing the kernel-evaluation policy.
-//   - snapshot: "cfg:<sha256>" identifier folding in ALL bundles (including
-//     invariants) so any change invalidates downstream caches.
+//   - snapshot: the unchanged file-source identity. The server combines it
+//     with the effective policy identity before activating the policy.
 //   - customBundleCount: tier-counted custom bundles for licensing telemetry.
 func (l *policyLoader) Load(ctx context.Context) (*config.SafetyPolicy, *config.SafetyPolicy, string, int, error) {
 	basePolicy, baseSnapshot, err := loadPolicyBundle(l.source)
 	if err != nil {
 		return nil, nil, "", 0, err
 	}
-	fragmentPolicy, fragmentInvariants, fragmentSnapshot, customBundleCount, err := l.loadFragments(ctx)
+	fragmentPolicy, fragmentInvariants, customBundleCount, err := l.loadFragments(ctx)
 	if err != nil {
 		return nil, nil, "", 0, err
 	}
 	merged := mergePolicies(basePolicy, fragmentPolicy)
-	return merged, fragmentInvariants, combineSnapshots(baseSnapshot, fragmentSnapshot), customBundleCount, nil
+	return merged, fragmentInvariants, baseSnapshot, customBundleCount, nil
 }
 
 // loadFragments returns:
@@ -1846,9 +1867,7 @@ func (l *policyLoader) Load(ctx context.Context) (*config.SafetyPolicy, *config.
 //     held aside and returned separately.
 //   - invariants: the parsed *config.SafetyPolicy from the
 //     kernelInvariantsBundleKey bundle, or nil when no invariants are
-//     authored. The snapshot hash still folds in invariants content so any
-//     change invalidates the cfg:<sha> cache key downstream.
-//   - snapshot: "cfg:<sha256>" identifier; "" when no bundles loaded.
+//     authored.
 //   - customBundleCount: count of secops/-prefixed bundles within the tier.
 //
 // Cross-bundle duplicate rule IDs resolve by INSTALL RECENCY: bundles merge in
@@ -1858,44 +1877,39 @@ func (l *policyLoader) Load(ctx context.Context) (*config.SafetyPolicy, *config.
 // co-installed bundle defines the same rule id. A missing or unparseable
 // installed_at is treated as oldest (lowest precedence). Kernel security
 // invariants are applied separately as a security floor, independent of this
-// ordering; the snapshot hash folds only {bundle-id, content} in sorted-key
-// order, so an identical content set stays reload-stable regardless of install
-// order.
-func (l *policyLoader) loadFragments(ctx context.Context) (*config.SafetyPolicy, *config.SafetyPolicy, string, int, error) {
+// ordering. The server hashes the resulting effective policies, not the raw
+// bundle contents or installation metadata.
+func (l *policyLoader) loadFragments(ctx context.Context) (*config.SafetyPolicy, *config.SafetyPolicy, int, error) {
 	if l == nil || l.configSvc == nil {
-		return nil, nil, "", 0, nil
+		return nil, nil, 0, nil
 	}
 	doc, err := l.configSvc.Get(ctx, l.configScope, l.configID)
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
-			return nil, nil, "", 0, nil
+			return nil, nil, 0, nil
 		}
-		return nil, nil, "", 0, err
+		return nil, nil, 0, err
 	}
 	if doc.Data == nil {
-		return nil, nil, "", 0, nil
+		return nil, nil, 0, nil
 	}
 	rawBundles, ok := doc.Data[l.configKey].(map[string]any)
 	if !ok || len(rawBundles) == 0 {
-		return nil, nil, "", 0, nil
+		return nil, nil, 0, nil
 	}
 	keys := make([]string, 0, len(rawBundles))
 	for key := range rawBundles {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	hasher := sha256.New()
 	var merged *config.SafetyPolicy
 	var invariants *config.SafetyPolicy
 	var skippedCount int
 	customBundleCount := 0
 	bundleLimit := l.policyBundleLimit()
 	verifier := newBundleVerifier()
-	// PASS 1 (alphabetical sorted-key order, unchanged): verify, parse, hash,
-	// and account for tier-limit/malformed skips + invariants exactly as before,
-	// so the snapshot hash, customBundleCount, and skip counts stay a pure
-	// function of the content SET (independent of install order). Accepted
-	// non-invariant fragments are collected for the install-recency merge below.
+	// PASS 1: verify, parse and account for tier limits in sorted-key order.
+	// Collect accepted non-invariant fragments for the install-recency merge.
 	type orderedFragment struct {
 		policy      *config.SafetyPolicy
 		installedAt time.Time
@@ -1921,26 +1935,12 @@ func (l *policyLoader) loadFragments(ctx context.Context) (*config.SafetyPolicy,
 			}
 		}
 		if err := verifyBundleSignature(key, []byte(content), fragmentSignature(rawBundles[key]), verifier.mode, verifier.store); err != nil {
-			return nil, nil, "", customBundleCount, err
+			return nil, nil, customBundleCount, err
 		}
 		policy, err := config.ParseSafetyPolicy([]byte(content))
 		if err != nil {
-			slog.Error("skipping malformed policy fragment",
-				"key", key,
-				"error", err,
-			)
-			skippedCount++
-			continue
+			return nil, nil, customBundleCount, fmt.Errorf("%w: bundle %q: %w", errInvalidPolicyCandidate, key, stablePolicyParseError(err))
 		}
-		// Hash the bundle content regardless of whether it is the
-		// invariants bundle or a regular fragment — any change to
-		// invariants must invalidate downstream caches keyed on the
-		// cfg:<sha> snapshot identifier. Hashing stays in sorted-key order
-		// over {key,content} only (NOT install order) so an identical
-		// content set yields a reload-stable cfg:<sha>.
-		hasher.Write([]byte(key))
-		hasher.Write([]byte{0})
-		hasher.Write([]byte(content))
 		if key == kernelInvariantsBundleKey {
 			// Hold invariants aside; setPolicyWithBundleCount applies
 			// them with security-floor precedence via
@@ -1983,11 +1983,7 @@ func (l *policyLoader) loadFragments(ctx context.Context) (*config.SafetyPolicy,
 			"loaded", len(keys)-skippedCount,
 		)
 	}
-	if merged == nil && invariants == nil {
-		return nil, nil, "", customBundleCount, nil
-	}
-	hash := hex.EncodeToString(hasher.Sum(nil))
-	return merged, invariants, "cfg:" + hash, customBundleCount, nil
+	return merged, invariants, customBundleCount, nil
 }
 
 func extractPolicyFragment(value any) (string, bool) {
@@ -2053,6 +2049,42 @@ func combineSnapshots(base, extra string) string {
 		return base
 	}
 	return base + "|" + extra
+}
+
+func (s *server) policyIdentity(base string, policy, invariants *config.SafetyPolicy) (string, error) {
+	return s.policyIdentityWithDerivers(base, policy, invariants, s.tagDeriverDigest)
+}
+
+func (s *server) policyIdentityWithDerivers(base string, policy, invariants *config.SafetyPolicy, deriverDigest string) (string, error) {
+	if policy == nil && invariants == nil {
+		return "", nil
+	}
+	type effectivePolicy struct {
+		Policy       *config.SafetyPolicy       `json:"policy"`
+		TierDefaults []config.PolicyTierDefault `json:"tier_defaults"`
+	}
+	withoutVersion := func(policy *config.SafetyPolicy) effectivePolicy {
+		if policy == nil {
+			return effectivePolicy{}
+		}
+		copy := *policy
+		copy.Version = ""
+		return effectivePolicy{Policy: &copy, TierDefaults: policy.TierDefaults}
+	}
+	value := struct {
+		Version    int             `json:"version"`
+		Policy     effectivePolicy `json:"policy"`
+		Invariants effectivePolicy `json:"invariants"`
+		Scanners   string          `json:"scanners"`
+		Derivers   string          `json:"derivers"`
+	}{Version: 1, Policy: withoutVersion(policy), Invariants: withoutVersion(invariants),
+		Scanners: s.scannerDigest, Derivers: deriverDigest}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return "", fmt.Errorf("marshal effective policy: %w", err)
+	}
+	digest := sha256.Sum256(data)
+	return combineSnapshots(base, "cfg:"+hex.EncodeToString(digest[:])), nil
 }
 
 func mergePolicies(base, extra *config.SafetyPolicy) *config.SafetyPolicy {

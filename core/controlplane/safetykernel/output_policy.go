@@ -2,6 +2,10 @@ package safetykernel
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -594,9 +598,18 @@ func toProtoOutputFindings(findings []outputFinding) []*pb.OutputFinding {
 }
 
 func compileOutputRules(policy *config.SafetyPolicy, registry map[string]OutputScanner) []compiledOutputRule {
-	if policy == nil || len(policy.OutputRules) == 0 {
-		return nil
+	rules, _ := compileOutputRulesChecked(policy, registry)
+	for _, rule := range rules {
+		warnUnknownScanners(rule.id, rule.scanners, registry)
 	}
+	return rules
+}
+
+func compileOutputRulesChecked(policy *config.SafetyPolicy, registry map[string]OutputScanner) ([]compiledOutputRule, error) {
+	if policy == nil || len(policy.OutputRules) == 0 {
+		return nil, nil
+	}
+	var problems []error
 	out := make([]compiledOutputRule, 0, len(policy.OutputRules))
 	for _, rule := range policy.OutputRules {
 		if rule.Enabled != nil && !*rule.Enabled {
@@ -605,7 +618,7 @@ func compileOutputRules(policy *config.SafetyPolicy, registry map[string]OutputS
 		decision, ok := parseOutputDecision(rule.Decision)
 		if !ok {
 			slog.Warn("safety-kernel: skipping output rule, invalid decision", "rule", rule.ID, "decision", rule.Decision)
-			continue
+			problems = append(problems, fmt.Errorf("output rule %q: invalid decision %q", rule.ID, rule.Decision))
 		}
 
 		maxBytes := rule.Match.MaxOutputBytes
@@ -613,30 +626,14 @@ func compileOutputRules(policy *config.SafetyPolicy, registry map[string]OutputS
 			maxBytes = rule.Match.OutputSizeGt
 		}
 
-		patterns := make([]compiledOutputPattern, 0, len(rule.Match.ContentPatterns))
-		for _, raw := range rule.Match.ContentPatterns {
-			pat := strings.TrimSpace(raw)
-			if pat == "" {
-				continue
-			}
-			if err := validateRegexComplexity(pat); err != nil {
-				slog.Warn("safety-kernel: rejecting output rule pattern", "rule", rule.ID, "pattern", pat, "err", err)
-				regexRejectedTotal.Inc()
-				continue
-			}
-			compiled, err := regexp.Compile(pat)
-			if err != nil {
-				slog.Warn("safety-kernel: skipping output rule pattern", "rule", rule.ID, "pattern", pat, "err", err)
-				continue
-			}
-			patterns = append(patterns, compiledOutputPattern{raw: pat, re: compiled})
-		}
-		if len(rule.Match.ContentPatterns) > 0 && len(patterns) == 0 {
+		patterns, patternErr := compileRulePatterns("output", rule.ID, rule.Match.ContentPatterns)
+		problems = append(problems, patternErr)
+		scanners := mergeScannerLists(rule.Match.Scanners, rule.Match.Detectors)
+		problems = append(problems, validateRuleScanners("output", rule.ID, scanners, registry))
+		if !ok || (len(rule.Match.ContentPatterns) > 0 && len(patterns) == 0) {
 			continue
 		}
 
-		scanners := mergeScannerLists(rule.Match.Scanners, rule.Match.Detectors)
-		warnUnknownScanners(strings.TrimSpace(rule.ID), scanners, registry)
 		out = append(out, compiledOutputRule{
 			id:             strings.TrimSpace(rule.ID),
 			decision:       decision,
@@ -654,7 +651,7 @@ func compileOutputRules(policy *config.SafetyPolicy, registry map[string]OutputS
 			hasError:       rule.Match.HasError,
 		})
 	}
-	return out
+	return out, errors.Join(problems...)
 }
 
 func parseOutputDecision(raw string) (pb.OutputDecision, bool) {
@@ -774,8 +771,8 @@ func knownScannerNames(scanners map[string]OutputScanner) []string {
 // ONLY and does NOT drop the names from the rule: pruning a rule's only scanner
 // to an empty list would flip it from inert into a metadata-only match-all
 // (over-block) in evaluate{Input,Output}Rule. On a default-deny component the
-// fix for a typo'd detector is a loud signal, not a silent skip and not a
-// hard policy-load failure (which would brick the kernel on one bad name).
+// lenient compiler preserves the rule; candidate validation separately rejects
+// the whole policy before activation when a scanner reference is unknown.
 func warnUnknownScanners(ruleID string, names []string, scanners map[string]OutputScanner) {
 	unknown := unknownScannerNames(names, scanners)
 	if len(unknown) == 0 {
@@ -801,39 +798,52 @@ func containsAnyFold(values, required []string) bool {
 }
 
 func loadOutputScanners() map[string]OutputScanner {
+	scanners, _ := loadOutputScannersWithDigest()
+	return scanners
+}
+
+func loadOutputScannersWithDigest() (map[string]OutputScanner, string) {
 	scanners := cloneScanners(defaultOutputScanners())
 
 	path := strings.TrimSpace(os.Getenv(envOutputScannersPath))
 	if path == "" {
 		path = defaultOutputScannersPath
 	}
-	if path == "" {
-		return scanners
-	}
 	data, err := os.ReadFile(path) // #nosec G304,G703 -- scanner path is operator-configurable.
 	if err != nil {
 		if os.IsNotExist(err) {
-			return scanners
+			return scanners, ""
 		}
 		slog.Warn("safety-kernel: scanner config read failed", "err", err)
-		return scanners
+		return scanners, ""
 	}
 
 	var cfg outputScannersFile
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		slog.Warn("safety-kernel: scanner config parse failed", "err", err)
-		return scanners
+		return scanners, ""
 	}
-	if len(cfg.Scanners) == 0 {
-		return scanners
-	}
+	return compileOutputScanners(cfg.Scanners, scanners)
+}
 
-	for name, spec := range cfg.Scanners {
+func compileOutputScanners(specs map[string]outputScannerSpecFile, defaults map[string]OutputScanner) (map[string]OutputScanner, string) {
+	scanners := cloneScanners(defaults)
+	effective := make(map[string]outputScannerSpecFile)
+	names := make([]string, 0, len(specs))
+	for name := range specs {
+		names = append(names, name)
+	}
+	// The last successfully compiled raw name in lexical order wins for each
+	// normalized key. Hash only those winners, just as they are installed.
+	sort.Strings(names)
+	for _, name := range names {
+		spec := specs[name]
 		scanner := compileScannerSpec(name, spec)
 		if scanner == nil {
 			continue
 		}
 		normalized := normalizeScannerName(name)
+		effective[normalized] = spec
 		scanners[normalized] = scanner
 		switch normalized {
 		case "secret":
@@ -842,8 +852,17 @@ func loadOutputScanners() map[string]OutputScanner {
 			scanners["code_injection"] = scanner
 		}
 	}
-	slog.Info("safety-kernel: loaded scanner config", "count", len(cfg.Scanners))
-	return scanners
+	if len(effective) == 0 {
+		return defaults, ""
+	}
+	encoded, err := json.Marshal(effective)
+	if err != nil {
+		slog.Warn("safety-kernel: scanner config identity failed", "err", err)
+		return defaults, ""
+	}
+	digest := sha256.Sum256(encoded)
+	slog.Info("safety-kernel: loaded scanner config", "count", len(effective))
+	return scanners, hex.EncodeToString(digest[:])
 }
 
 func compileScannerSpec(name string, spec outputScannerSpecFile) OutputScanner {
