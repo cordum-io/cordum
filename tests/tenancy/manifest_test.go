@@ -46,6 +46,8 @@ var storeKeyManifest = []storeKeyEntry{
 	//   no tenant ids or record data: TestTenantIsolationTelemetryExport.
 	{"audit:chain:{tenant}", "core/audit", "tenant-in-key", "TestTenantIsolationComplianceExportChain"},
 	{"head:{tenant}", "core/audit", "tenant-in-key", "TestTenantIsolationComplianceExportChain"},
+	// Tenant stream keys are fields inside this global hash, not Redis keys.
+	{"audit:chain-meta:hmac-activation", "core/audit", "tenant-in-value", "TestHMACActivationMarker"},
 	{"audit:legal_hold:{hold}", "core/audit", "global-id", "TestTenantIsolationLegalHoldHandlers"},
 	{"audit:legal_holds:{tenant}", "core/audit", "tenant-in-key", "TestTenantIsolationLegalHoldStore"},
 	{"cfg:org:{tenant}", "core/configsvc", "tenant-in-key", "TestTenantIsolationGatewayConfigScopes"},

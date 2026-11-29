@@ -378,6 +378,12 @@ control_plane:
      retention: {none: 'No TTL or retention setting; schema documents and owner records persist until deleted, and the id index keeps the newest 500 ids'},
      deletion: {paths: [{path: core/infra/schema/registry.go, symbol: Registry.Delete}, {path: core/infra/schema/registry.go, symbol: Registry.DeleteOwned}]},
      legal_hold: {applies: false, reason: Schema deletes do not consult legal holds}}
+  - {id: DI-C57, class: hashes-commitments,
+     storage: {kind: redis_key, location: 'One global Redis hash; fields are full tenant audit stream keys', redis_keys: [{pattern: 'audit:chain-meta:hmac-activation', path: core/audit/chain.go}], writers: [{path: core/audit/chain.go, symbol: Chainer.Append}, {path: core/audit/chain.go, symbol: Chainer.activateHMAC}]},
+     content: {description: 'First HMAC-required sequence per tenant stream; VerifyChain reads it via readHMACActivation in core/audit/chain_verify.go', personal_data: possible},
+     retention: {none: 'No TTL or retention setting; HSETNX preserves the first activation sequence'},
+     deletion: {none: 'No automatic marker deletion path; storage deletion is operator-managed'},
+     legal_hold: {applies: false, reason: Marker writes do not consult legal holds and no automatic cleanup exists}}
 not_tenant_data:
   - {path: cmd/cordum-scheduler/main.go, patterns: ['cordum:scheduler:snapshot:writer'], reason: 'Leader lock for the worker-snapshot writer; no tenant data'}
   - {path: cmd/cordumctl/doctor.go, patterns: ['doctor:{message}'], reason: 'CLI stderr message prefix, not a Redis key'}
