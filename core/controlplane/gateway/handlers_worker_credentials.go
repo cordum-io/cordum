@@ -168,8 +168,12 @@ func (s *server) handleCreateWorkerCredential(w http.ResponseWriter, r *http.Req
 	if existing != nil {
 		action = "rotate"
 	}
-	// The entry comes first: an issued token or a rotation cannot be taken back.
-	if err := s.appendNamedAuditEntry(r.Context(), action, "worker_credential", req.WorkerID, req.WorkerID, policybundles.PolicyActorID(r), policybundles.PolicyRole(r), action+" worker credential "+req.WorkerID); err != nil {
+	// Admission comes first; a later issuance failure does not make this a success receipt.
+	if err := s.appendPolicyAudit(r.Context(), policybundles.PolicyAuditEntry{
+		Action: action, ResourceType: "worker_credential", ResourceID: req.WorkerID, ResourceName: req.WorkerID,
+		Tenant: tenant, ActorID: policybundles.PolicyActorID(r), Role: policybundles.PolicyRole(r),
+		Message: "authorize " + action + " worker credential " + req.WorkerID,
+	}); err != nil {
 		writeErrorJSON(w, http.StatusInternalServerError, "worker credential not issued: its audit entry was not stored")
 		return
 	}

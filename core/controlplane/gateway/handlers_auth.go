@@ -20,6 +20,7 @@ import (
 	"github.com/cordum/cordum/core/controlplane/gateway/auth"
 	"github.com/cordum/cordum/core/controlplane/gateway/policybundles"
 	"github.com/cordum/cordum/core/licensing"
+	"github.com/google/uuid"
 )
 
 // ---------------------------------------------------------------------------
@@ -1416,11 +1417,21 @@ func (s *server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mk := &auth.ManagedKey{
+		ID:        uuid.NewString(),
 		Name:      req.Name,
 		Tenant:    tenant,
 		Scopes:    scopes,
 		CreatedAt: time.Now().UTC(),
 		ExpiresAt: expiresAt,
+	}
+	// Admission is durable before any key or index is written; it is not an issuance receipt.
+	if err := s.appendPolicyAudit(r.Context(), policybundles.PolicyAuditEntry{
+		Action: "create", ResourceType: "api_key", ResourceID: mk.ID, ResourceName: mk.Name,
+		Tenant: tenant, ActorID: policybundles.PolicyActorID(r), Role: policybundles.PolicyRole(r),
+		Message: "authorize create api key: " + mk.Name,
+	}); err != nil {
+		writeErrorJSON(w, http.StatusInternalServerError, "API key not created: its audit entry was not stored")
+		return
 	}
 
 	if parentID == "" {
@@ -1443,15 +1454,6 @@ func (s *server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The store assigns mk.ID in Create, so the entry cannot come first. A key
-	// whose entry is lost is revoked and its secret is never returned.
-	if err := s.appendNamedAuditEntry(r.Context(), "create", "api_key", mk.ID, mk.Name, policybundles.PolicyActorID(r), policybundles.PolicyRole(r), "create api key: "+mk.Name); err != nil {
-		if revokeErr := s.keyStore.Revoke(context.WithoutCancel(r.Context()), mk.ID, mk.Tenant); revokeErr != nil {
-			slog.Error("revoke unaudited api key failed", "key_id", mk.ID, "error", revokeErr)
-		}
-		writeErrorJSON(w, http.StatusInternalServerError, "API key not created: its audit entry was not stored")
-		return
-	}
 	s.emitAPIKeyCreated(r, mk)
 
 	w.Header().Set("Content-Type", "application/json")
