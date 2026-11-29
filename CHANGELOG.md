@@ -15,6 +15,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- API-key issuance, worker credential issuance/rotation, and generic config writes
+  now require durable, attributed audit admission before mutation; an audit failure
+  returns an error without applying the change. Generic config writes cannot replace
+  audit history. Applied API-key, worker credential, and worker-session revocations
+  still complete with their existing success statuses when evidence storage fails,
+  but report `Cordum-Audit-Status: unavailable`. No configuration change is required.
+
 - A schema re-registered while a delete of the same id runs keeps its index entry, so `GET /api/v1/schemas` still lists it (task-b618a94a).
 
 - Edge agentd: an in-flight evaluation and a cached safe allow are shared only between hook calls with the same `artifact.*` and `kube.*` labels (task-e7eb34a4).

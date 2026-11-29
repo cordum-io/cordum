@@ -319,8 +319,14 @@ func (s *server) handleDeleteWorkerCredential(w http.ResponseWriter, r *http.Req
 		"actor", policybundles.PolicyActorID(r),
 		"role", policybundles.PolicyRole(r),
 	)
-	// Must complete: the revoke removes authority, so a lost entry is only logged (ERROR).
-	s.appendAuditEntryNamed(r.Context(), "revoke", "worker_credential", workerID, workerID, policybundles.PolicyActorID(r), policybundles.PolicyRole(r), "revoke worker credential "+workerID)
+	// Must complete: never restore authority when evidence is unavailable.
+	if err := s.appendPolicyAudit(r.Context(), policybundles.PolicyAuditEntry{
+		Action: "revoke", ResourceType: "worker_credential", ResourceID: workerID, ResourceName: workerID,
+		Tenant: tenant, ActorID: policybundles.PolicyActorID(r), Role: policybundles.PolicyRole(r),
+		Message: "revoke worker credential " + workerID,
+	}); err != nil {
+		w.Header().Set("Cordum-Audit-Status", "unavailable")
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -1491,8 +1491,14 @@ func (s *server) handleRevokeKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Must complete: the revoke removes authority, so a lost entry is only logged (ERROR).
-	s.appendAuditEntryNamed(r.Context(), "revoke", "api_key", id, "", policybundles.PolicyActorID(r), policybundles.PolicyRole(r), "revoke api key: "+id)
+	// Must complete: never restore authority when evidence is unavailable.
+	if err := s.appendPolicyAudit(r.Context(), policybundles.PolicyAuditEntry{
+		Action: "revoke", ResourceType: "api_key", ResourceID: id,
+		Tenant: tenant, ActorID: policybundles.PolicyActorID(r), Role: policybundles.PolicyRole(r),
+		Message: "revoke api key: " + id,
+	}); err != nil {
+		w.Header().Set("Cordum-Audit-Status", "unavailable")
+	}
 	s.emitAPIKeyRevoked(r, id, tenant)
 	w.WriteHeader(http.StatusNoContent)
 }
