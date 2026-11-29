@@ -18,7 +18,8 @@ Claude Code -> cordum-hook -> local cordum-agentd -> Cordum Gateway
             -> Safety Kernel -> approvals, events, artifacts, dashboard
 ```
 
-The local pieces exist to capture and enforce the agent action before it runs.
+The local pieces capture the agent action and apply the Gateway decision before it
+runs, for actions Cordum mediates ([CLM-002](contract/claims.yaml), status supported).
 Gateway and Safety Kernel remain the policy authority. Edge does not turn every
 agent action into a Cordum Job; Edge records `EdgeSession` -> `AgentExecution` ->
 `AgentActionEvent` evidence and links to a job or workflow run only when there is
@@ -154,8 +155,9 @@ Read it before touching any audit, evidence, approval, or cache code. In
 operator terms, ProvenanceGate accepts only an approved
 `EventEdgeApprovalResolved` / `edge.approval_resolved` event that matches the
 tenant, `approval_ref`, and `action_hash`; malformed, missing, requested-only,
-or mismatched evidence fails closed without persisting raw prompts, transcripts,
-or tool payloads.
+or mismatched evidence is refused (`TestProvenanceGate_EvidenceGapFailsClosed`;
+[CLM-009](contract/claims.yaml), status supported). The session export leaves out raw
+prompts, transcripts and tool payloads ([CLM-008](contract/claims.yaml), status supported).
 
 ## Start here
 

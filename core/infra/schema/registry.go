@@ -102,6 +102,21 @@ func (r *Registry) indexSchema(ctx context.Context, id string) error {
 	return nil
 }
 
+// removeSchemaIndex preserves a registration that raced the document deletion.
+func (r *Registry) removeSchemaIndex(ctx context.Context, id string) error {
+	if err := r.client.ZRem(ctx, schemaIndexKey(), id).Err(); err != nil {
+		return fmt.Errorf("remove schema index %s: %w", id, err)
+	}
+	exists, err := r.client.Exists(ctx, schemaKey(id)).Result()
+	if err != nil {
+		return fmt.Errorf("check schema after delete %s: %w", id, err)
+	}
+	if exists != 0 {
+		return r.indexSchema(ctx, id)
+	}
+	return nil
+}
+
 // Get returns the raw schema bytes.
 func (r *Registry) Get(ctx context.Context, id string) ([]byte, error) {
 	if r == nil || r.client == nil {
@@ -137,10 +152,7 @@ func (r *Registry) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("delete schema %s: %w", id, err)
 	}
-	if err := r.client.ZRem(ctx, schemaIndexKey(), id).Err(); err != nil {
-		return fmt.Errorf("remove schema index %s: %w", id, err)
-	}
-	return nil
+	return r.removeSchemaIndex(ctx, id)
 }
 
 // Owner returns the tenant that owns a schema id, or "" when no tenant owns it.
@@ -294,10 +306,7 @@ func (r *Registry) DeleteOwned(ctx context.Context, id, tenant string) error {
 	if err != nil {
 		return fmt.Errorf("delete schema %s: %w", id, err)
 	}
-	if err := r.client.ZRem(ctx, schemaIndexKey(), id).Err(); err != nil {
-		return fmt.Errorf("remove schema index %s: %w", id, err)
-	}
-	return nil
+	return r.removeSchemaIndex(ctx, id)
 }
 
 func ownedState(ctx context.Context, tx *redis.Tx, id string) (string, bool, error) {

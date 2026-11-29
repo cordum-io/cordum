@@ -1644,6 +1644,15 @@ func (s *server) handleRejectJob(w http.ResponseWriter, r *http.Request) {
 		if req != nil && strings.TrimSpace(req.GetTopic()) == capsdk.SubjectWorkflowApprovalGate {
 			publishTarget = model.ApprovalPublishTargetDLQAndResult
 		}
+		rejectAgentID, rejectAgentName, rejectAgentRiskTier := "", "", ""
+		if req != nil && req.Labels != nil {
+			rejectAgentID, rejectAgentName, rejectAgentRiskTier = s.resolveAgentForAudit(ctx, tenant, req.Labels["agent_id"])
+		}
+		rejectActorID, rejectIdentitySource, rejectIdentityLabel := policybundles.PolicyActorIdentity(r)
+		if err := s.appendApprovalDecisionAudit(ctx, "reject", jobID, req.GetTopic(), rejectActorID, policybundles.PolicyRole(r), rejectIdentitySource, rejectIdentityLabel, reason, note, rejectAgentID, rejectAgentName, rejectAgentRiskTier); err != nil {
+			result = handlerResult{http.StatusInternalServerError, "rejection not applied: its audit entry was not stored"}
+			return nil
+		}
 		resolved, err := s.jobStore.ResolveApproval(ctx, store.ApprovalResolutionParams{
 			JobID:          jobID,
 			Decision:       model.ApprovalDecisionReject,
@@ -1656,6 +1665,7 @@ func (s *server) handleRejectJob(w http.ResponseWriter, r *http.Request) {
 			PublishTarget:  publishTarget,
 		})
 		if err != nil {
+			s.appendAuditEntryNamed(ctx, "reject_failed", "job", jobID, req.GetTopic(), rejectActorID, approvalRole, fmt.Sprintf("approval resolution failed: %v", err))
 			var conflict *store.ApprovalConflictError
 			if errors.As(err, &conflict) {
 				result = handlerResult{http.StatusConflict, approvalConflictPayload(http.StatusConflict, conflict.Code, conflict.Message)}
@@ -1695,13 +1705,6 @@ func (s *server) handleRejectJob(w http.ResponseWriter, r *http.Request) {
 			"job_id", jobID, "topic", rejectTopic,
 			"actor", policybundles.PolicyActorID(r), "role", policybundles.PolicyRole(r),
 			"reason", reason)
-		rejectAgentID, rejectAgentName, rejectAgentRiskTier := "", "", ""
-		if resolved.Request != nil && resolved.Request.Labels != nil {
-			rejectAgentID, rejectAgentName, rejectAgentRiskTier = s.resolveAgentForAudit(ctx, tenant, resolved.Request.Labels["agent_id"])
-		}
-		rejectActorID, rejectIdentitySource, rejectIdentityLabel := policybundles.PolicyActorIdentity(r)
-		// Rejection reduces authority and must complete; appendPolicyAudit logs persistence failures at ERROR.
-		_ = s.appendApprovalDecisionAudit(ctx, "reject", jobID, rejectTopic, rejectActorID, policybundles.PolicyRole(r), rejectIdentitySource, rejectIdentityLabel, reason, note, rejectAgentID, rejectAgentName, rejectAgentRiskTier)
 		result = handlerResult{http.StatusOK, map[string]string{"job_id": jobID}}
 		return nil
 	})

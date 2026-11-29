@@ -52,7 +52,7 @@ This document tracks the current backend features, their status, and where they 
 - Reliability: per-step retry/backoff (exponential), budget deadline hint from `timeout_sec`, approval steps pause/resume via API; job-result handling returns retryable errors (NAK) under transient store/lock failures so results aren’t dropped; reconciler replays terminal job states from JobStore and resumes delayed retries; tests cover fan-out/retry/approval/max_parallel.
 - Rerun: rerun-from-step and dry-run support.
 - Validation: workflow input schema validation; step input/output schema validation.
-- Audit: append-only timeline for run events.
+- Audit: per-run event timeline (newest 1000 entries, deleted with its run; [CLM-064](contract/claims.yaml), status supported).
 - Hooks: callbacks on step dispatch/finish for observability.
 - Routing: route labels/worker_id propagated to job labels for scheduler hints; cancel guard prevents further dispatch after cancel.
 
