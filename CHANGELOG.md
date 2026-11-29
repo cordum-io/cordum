@@ -15,6 +15,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Audit chain verification lists at most 1,000 `missing` gap entries per walk while keeping the `compromised` verdict, and stops when its request context is cancelled (task-f52688f1).
+
 - A schema re-registered while a delete of the same id runs keeps its index entry, so `GET /api/v1/schemas` still lists it (task-b618a94a).
 
 - Edge agentd: an in-flight evaluation and a cached safe allow are shared only between hook calls with the same `artifact.*` and `kube.*` labels (task-e7eb34a4).
