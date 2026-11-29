@@ -306,7 +306,7 @@ The production gate script (Gate 19) automatically validates no-duplicate dispat
 Gate 19 in `tools/scripts/production_gate.sh` runs 5 scenarios against a 2-replica docker-compose topology:
 
 1. **Two-replica deploy + health check** — both gateways and both schedulers are running and healthy
-2. **No duplicate dispatch** — 40 jobs submitted across 2 gateways, each reaches terminal state exactly once
+2. **Distinct jobs across gateways** — 40 jobs submitted across 2 gateways get 40 distinct job IDs, and each reaches `SUCCEEDED`
 3. **Distributed rate limit** — burst of concurrent requests split across gateways, 429s observed from global limit
 4. **Worker snapshot consistency** — both gateways return identical sorted worker sets
 5. **Scheduler failover** — stop scheduler-2, submit jobs via gateway, verify all complete via scheduler-1, restart and verify no duplicates
@@ -317,7 +317,7 @@ Gate 19 is ADVISORY by default and promoted to BLOCKING in `--strict` mode.
 
 Cordum uses two distinct delivery patterns over NATS, each chosen to match the reliability requirements of the subject:
 
-### Queue Group Subjects (Exactly-Once Delivery)
+### Queue Group Subjects (Load-Balanced Delivery)
 
 Queue group subscriptions ensure each message is delivered to **exactly one** replica within the group. When JetStream is enabled, these use shared durable consumer names (`dur_<queue>__<subject>`), providing persistence and redelivery on failure. Used for all work-distribution subjects: `sys.job.submit`, `sys.job.result`, `sys.job.cancel`, `sys.audit.export`, `job.<topic>`, and `worker.<id>.jobs`.
 

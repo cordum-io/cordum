@@ -9,7 +9,7 @@ This table tracks key backend features, their implementation status, and test co
 | Job state store | Yes | Unit (`core/infra/store/job_store_test.go`) | Redis with WATCH; traces, deadlines, safety, idempotency. |
 | Safety kernel decisions | Yes | Unit (`core/controlplane/safetykernel/kernel_test.go`) | Policy decisions + constraints + snapshots. |
 | Workflow engine | Yes | Unit (`core/workflow/engine_test.go`) | Fan-out, retries/backoff, approvals, delay/notify/condition, rerun/dry-run. |
-| Workflow run timeline | Yes | Unit (`core/workflow/store_redis_test.go`) | Append-only timeline stored per run. |
+| Workflow run timeline | Yes | Unit (`core/workflow/store_redis_test.go`) | Per-run timeline: newest 1000 entries, deleted with its run ([CLM-064](contract/claims.yaml), supported). |
 | Config service (hierarchical) | Yes | Unit (`core/configsvc/service_test.go`) | system -> org -> team -> workflow -> step merge. |
 | DLQ store + retry | Yes | Unit (`core/infra/store/dlq_store_test.go`) | Gateway retry replays context with new job id. |
 | Schema registry + validation | Yes | Unit (`core/infra/schema/registry_test.go`) | JSON schema validation for workflow inputs/outputs. |
