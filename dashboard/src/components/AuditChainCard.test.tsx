@@ -1,10 +1,13 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import {
+  AuditChainCard,
   deriveStatus,
   summarizeGaps,
 } from "./AuditChainCard";
 import type { AuditVerifyResult, AuditVerifyGap } from "../hooks/useAuditChainVerify";
 import { useAuditChainUI } from "../state/auditChain";
+import { renderWithProviders } from "@/test-utils/render";
+import { http, HttpResponse, server } from "@/test-utils/msw";
 
 // ---------------------------------------------------------------------------
 // Fixture factories
@@ -13,6 +16,9 @@ import { useAuditChainUI } from "../state/auditChain";
 function intact(): AuditVerifyResult {
   return {
     status: "ok",
+    hmac_activated_seq: 1,
+    unauthenticated_events: 0,
+    integrity: "authenticated",
     total_events: 42,
     verified_events: 42,
     gaps: [],
@@ -26,6 +32,9 @@ function intact(): AuditVerifyResult {
 function compromised(): AuditVerifyResult {
   return {
     status: "compromised",
+    hmac_activated_seq: 1,
+    unauthenticated_events: 0,
+    integrity: "hash_chain_only",
     total_events: 5,
     verified_events: 4,
     gaps: [
@@ -45,6 +54,9 @@ function compromised(): AuditVerifyResult {
 function partial(): AuditVerifyResult {
   return {
     status: "partial",
+    hmac_activated_seq: 1,
+    unauthenticated_events: 0,
+    integrity: "authenticated",
     total_events: 10,
     verified_events: 10,
     gaps: [
@@ -85,10 +97,9 @@ describe("deriveStatus", () => {
   });
 
   it("passes through ok / compromised / partial", () => {
-    for (const status of ["ok", "compromised", "partial"] as const) {
-      const data = { ...intact(), status };
+    for (const data of [intact(), compromised(), partial()]) {
       const out = deriveStatus({ isLoading: false, isError: false, data });
-      expect(out.key).toBe(status);
+      expect(out.key).toBe(data.status);
     }
   });
 
@@ -174,6 +185,36 @@ describe("useAuditChainUI", () => {
 // installed, so we feed the shapes directly into deriveStatus +
 // summarizeGaps and assert the observable surface.
 // ---------------------------------------------------------------------------
+
+describe("R11B card authentication display", () => {
+  it.each([
+    ["authenticated", [], "Authenticated"],
+    ["hash_chain_only", [], "Hash-chain only"],
+    ["authenticated", [{ at_seq: 20, type: "hmac_missing" }], "Integrity check failed"],
+    ["authenticated", [{ at_seq: 20, type: "hmac_mismatch" }], "Integrity check failed"],
+    ["authenticated", [{ at_seq: 20, type: "hmac_unverified" }], "Authentication unavailable"],
+  ])("renders %s with %j without overstating evidence", async (integrity, gaps, label) => {
+    const data = { ...intact(), integrity, gaps, hmac_activated_seq: 10, unauthenticated_events: 9 };
+    server.use(http.get("*/api/v1/audit/verify", () => HttpResponse.json(data)));
+    useAuditChainUI.setState({ expandedByTenant: { acme: true } });
+    const view = renderWithProviders(<AuditChainCard tenant="acme" />);
+    const badge = await view.findByText(label, { selector: "[role=status]" });
+    expect(badge.className.includes("text-success")).toBe(label === "Authenticated");
+    expect(view.getByText("Events before activation").nextElementSibling?.textContent).toBe("9");
+    expect(view.getByText("HMAC activation").nextElementSibling?.textContent).toBe("seq 10");
+    expect(view.getByText("Hash linkage")).toBeTruthy();
+    if (gaps.length) expect(view.getByText("#20")).toBeTruthy();
+    if (label === "Authentication unavailable") expect(view.container.textContent).not.toMatch(/tampering|retention trimmed/i);
+  });
+
+  it("does not authenticate legacy empty results or invent an activation", async () => {
+    const { integrity: _integrity, hmac_activated_seq: _activation, unauthenticated_events: _count, ...legacy } = intact();
+    server.use(http.get("*/api/v1/audit/verify", () => HttpResponse.json({ ...legacy, total_events: 0, verified_events: 0 })));
+    const view = renderWithProviders(<AuditChainCard tenant="acme" />);
+    await view.findByText("Hash-chain only", { selector: "[role=status]" });
+    expect(view.getByText("HMAC activation").nextElementSibling?.textContent).toBe("Unknown");
+  });
+});
 
 describe("three-state gateway response", () => {
   it("ok response produces no gap buckets and verified == total", () => {

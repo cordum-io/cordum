@@ -68,6 +68,9 @@ beforeEach(() => {
 function compromised(): AuditVerifyResult {
   return {
     status: "compromised",
+    hmac_activated_seq: 14200,
+    unauthenticated_events: 0,
+    integrity: "hash_chain_only",
     total_events: 50,
     verified_events: 47,
     gaps: [
@@ -82,6 +85,18 @@ function compromised(): AuditVerifyResult {
 }
 
 describe("GapAlertBanner", () => {
+  it.each(["hmac_missing", "hmac_mismatch", "hmac_unverified"] as const)("links %s even with inconsistent ok status", (type) => {
+    verifyState.data = { ...compromised(), status: "ok", gaps: [{ at_seq: 14305, type }] };
+    const { container } = render(<GapAlertBanner tenant="acme" />);
+    expect(container.querySelector("[role=alert]")).not.toBeNull();
+    expect(container.textContent).toContain("#14305");
+    expect(container.querySelector('a[href="/audit?seqFrom=14305&seqTo=14305"]')).not.toBeNull();
+    if (type === "hmac_unverified") {
+      expect(container.textContent).toContain("Authentication unavailable");
+      expect(container.textContent).not.toMatch(/tamper|retention/i);
+      expect(container.querySelector(".text-danger")).toBeNull();
+    }
+  });
   it("renders nothing while there is no verify data yet", () => {
     const ctx = render(<GapAlertBanner tenant="acme" />);
     expect(
@@ -92,6 +107,9 @@ describe("GapAlertBanner", () => {
   it("renders nothing for an ok chain", () => {
     verifyState.data = {
       status: "ok",
+      hmac_activated_seq: 1,
+      unauthenticated_events: 0,
+      integrity: "authenticated",
       total_events: 10,
       verified_events: 10,
       gaps: [],
