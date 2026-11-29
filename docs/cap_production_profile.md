@@ -108,7 +108,7 @@ rejected before handlers run.
 Replay records bind `(tenant, audience, sender, message ID)` to the exact
 unsigned-body digest until signature expiry plus clock skew:
 
-- identical bytes are an idempotent duplicate;
+- identical bytes identify the same packet; they do not prove processing completed;
 - the same message ID with another digest is a conflict and fails closed;
 - replay-store errors are retryable and cause no safety or business side
   effect.
