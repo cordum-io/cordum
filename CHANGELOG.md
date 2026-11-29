@@ -772,6 +772,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   that proxy routing is not qualified, verifier dependency outages are written as not
   measured, and the managed-settings verifier checks its 18 invariants and reports drift
   (M0-07-DOCS-EDGE-2, task-40f56a8f).
+- Docs: the architecture pages (docs/CORE.md, docs/README.md, docs/system_overview.md,
+  docs/scheduler-internals.md, docs/backend_capabilities.md, docs/backend_feature_matrix.md,
+  docs/api-reference.md, docs/edge.md and docs/horizontal-scaling.md) now describe the run
+  timeline, legal holds, Edge capture and export, message delivery and latency figures at the
+  status recorded in docs/contract/claims.yaml (CLM-002, CLM-008, CLM-009, CLM-010, CLM-060,
+  CLM-064, CLM-065). The run timeline is described as keeping its newest 1000 entries, legal
+  holds as releasable, and the latency figures as unmeasured design targets
+  (M0-07-DOCS-ARCH, task-86c1b7d4).
 
 - Docs: the Safety Kernel guide, scheduler internals, configuration reference, production
   runbook, threat model and dashboard page spec now name the settings that select each fail
