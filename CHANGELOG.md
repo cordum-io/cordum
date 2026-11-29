@@ -16,6 +16,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Approval repair binds the full policy identity: an approved job sent back to
+  approval by an overlay-only policy change waits for a new human decision
+  instead of being requeued by the reconciler (task-48e270e0).
+
 - A schema re-registered while a delete of the same id runs keeps its index entry, so `GET /api/v1/schemas` still lists it (task-b618a94a).
 
 - Edge agentd: an in-flight evaluation and a cached safe allow are shared only between hook calls with the same `artifact.*` and `kube.*` labels (task-e7eb34a4).
