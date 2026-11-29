@@ -101,6 +101,7 @@ func TestKeyAuditAdmission(t *testing.T) {
 					require.NoError(t, keys.RedisKeyStore.Create(context.Background(), parent, raw))
 					ac := auth.FromRequest(req)
 					ac.AuthSource, ac.KeyID, ac.APIKey = auth.AuthSourceAPIKey, parent.ID, raw
+					ac.AllowCrossTenant = true
 				}
 				before := mr.Keys()
 				sink := &recordingAuditSender{}
@@ -336,6 +337,31 @@ func TestConfigAuditHistoryIsManaged(t *testing.T) {
 	require.ElementsMatch(t, []string{"prior", "config.set.rejected"}, auditPersistActions(t, s))
 }
 
+func TestConfigAuditRetryRechecksManagedField(t *testing.T) {
+	s, _, hooked, plain := auditPersistServer(t)
+	ctx := context.Background()
+	svc := configsvc.NewFromClient(plain)
+	require.NoError(t, svc.Set(ctx, &configsvc.Document{Scope: configsvc.ScopeSystem, ScopeID: "policy", Data: map[string]any{"bundles": map[string]any{}}}))
+	var fired atomic.Bool
+	hooked.AddHook(auditPersistHook{getKey: auditPersistPolicyKey, fired: &fired, afterGet: func() {
+		require.NoError(t, svc.SetWithRetry(ctx, configsvc.ScopeSystem, "policy", 3, func(doc *configsvc.Document) error {
+			doc.Data["bundles"] = map[string]any{"concurrent": true}
+			return nil
+		}))
+	}})
+	bus := &stubBus{}
+	s.bus = bus
+	rec := httptest.NewRecorder()
+	s.handleSetConfig(rec, adminAuditRequest(http.MethodPost, "/", `{"scope":"system","scope_id":"policy","data":{"bundles":{},"audit_probe":"on"}}`))
+	require.True(t, fired.Load())
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	doc, err := svc.Get(ctx, configsvc.ScopeSystem, "policy")
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"bundles": map[string]any{"concurrent": true}}, doc.Data)
+	require.Empty(t, bus.published)
+	require.ElementsMatch(t, []string{"set", "config.set.rejected"}, auditPersistActions(t, s))
+}
+
 func TestR12RevokeEvidence(t *testing.T) {
 	for _, kind := range []string{"api_key", "worker_credential", "worker_session"} {
 		for _, fail := range []bool{false, true} {
@@ -349,6 +375,7 @@ func TestR12RevokeEvidence(t *testing.T) {
 					hooked.AddHook(auditPersistHook{failKey: auditPersistLogKey})
 				}
 				req := adminAuditRequest(http.MethodDelete, "/revoke", "")
+				auth.FromRequest(req).AllowCrossTenant = true
 				req.SetPathValue("id", id)
 				req.SetPathValue("worker_id", id)
 				rec := httptest.NewRecorder()
@@ -411,6 +438,89 @@ func adminRevokeFixture(t *testing.T, s *server, plain *redis.Client, kind strin
 		require.NoError(t, err)
 		require.False(t, ok)
 	}, "worker-audit", issued.Token
+}
+
+func TestR12AdmissionIsNotSuccess(t *testing.T) {
+	for _, kind := range []string{"api_key", "config"} {
+		for _, canceled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/canceled=%t", kind, canceled), func(t *testing.T) {
+				s, mr, hooked, plain := auditPersistServer(t)
+				s.keyStore = auth.NewRedisKeyStoreFromClient(plain)
+				sink, bus := &recordingAuditSender{}, &stubBus{}
+				s.auditExporter, s.bus = sink, bus
+				ctx, cancel := context.WithCancel(adminAuditRequest(http.MethodPost, "/", "").Context())
+				defer cancel()
+				if canceled {
+					var fired atomic.Bool
+					hooked.AddHook(auditPersistHook{getKey: auditPersistLogKey, fired: &fired, afterGet: cancel})
+				} else {
+					plain.AddHook(auditPersistHook{failKey: "apikey:tenant:default"})
+					hooked.AddHook(auditPersistHook{failKey: "cfg:system:default"})
+				}
+				rec := httptest.NewRecorder()
+				if kind == "api_key" {
+					s.handleCreateKey(rec, adminAuditRequest(http.MethodPost, "/", `{"name":"audit-key"}`).WithContext(ctx))
+				} else {
+					s.handleSetConfig(rec, adminAuditRequest(http.MethodPost, "/", `{"audit_probe":"on"}`).WithContext(ctx))
+				}
+				require.GreaterOrEqual(t, rec.Code, 400, rec.Body.String())
+				require.ElementsMatch(t, []string{auditPersistLogKey}, mr.Keys(), "only admission, never the requested mutation")
+				require.NotContains(t, rec.Body.String(), "secret")
+				require.Empty(t, bus.published)
+				require.Len(t, sink.events, 1, "no success notification")
+				require.Contains(t, sink.events[0].Reason, "authorize ")
+				entries, err := s.loadPolicyAudit(context.Background())
+				require.NoError(t, err)
+				require.Len(t, entries, 1)
+				require.Contains(t, entries[0].Message, "authorize ")
+			})
+		}
+	}
+}
+
+func TestKeyAuditStoreUnavailable(t *testing.T) {
+	s, mr, hooked, plain := auditPersistServer(t)
+	keys := &adminAuditKeyStore{RedisKeyStore: auth.NewRedisKeyStoreFromClient(plain)}
+	s.keyStore = keys
+	require.NoError(t, hooked.Close())
+	rec := httptest.NewRecorder()
+	s.handleCreateKey(rec, adminAuditRequest(http.MethodPost, "/", `{"name":"audit-key"}`))
+	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+	require.Zero(t, keys.calls)
+	require.Empty(t, mr.Keys())
+}
+
+func TestKeyAuditDeniedChildIsNotIssued(t *testing.T) {
+	f := newEdgeScopeFixture(t)
+	parent, req := managedRoleAuthenticatedMint(t, f)
+	f.s.keyStore = replicaRevokeStore{RedisKeyStore: f.keys, replica: auth.NewRedisKeyStoreFromClient(replicaRedisClient(t, f)), parentID: parent.ID}
+	sink := &recordingAuditSender{}
+	f.s.auditExporter = sink
+	rec := httptest.NewRecorder()
+	f.s.handleCreateKey(rec, req)
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	assertOnlyKey(t, f, parent.ID)
+	require.NotContains(t, rec.Body.String(), "secret")
+	require.Len(t, sink.events, 1)
+	require.Contains(t, sink.events[0].Reason, "authorize create")
+	entries, err := f.s.loadPolicyAudit(context.Background())
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Contains(t, entries[0].Message, "authorize create")
+}
+
+func TestConfigAuditTargetTenant(t *testing.T) {
+	s, _, _, _ := auditPersistServer(t)
+	req := adminAuditRequest(http.MethodPost, "/", `{"scope":"team","scope_id":"team-audit","data":{"audit_probe":"on"}}`)
+	req.Header.Set("X-Tenant-ID", "target")
+	auth.FromRequest(req).AllowCrossTenant = true
+	rec := httptest.NewRecorder()
+	s.handleSetConfig(rec, req)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	entries, err := s.loadPolicyAudit(context.Background())
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, "target", entries[0].Tenant)
 }
 
 func TestAdminAudit_CreateAgentAnswers500(t *testing.T) {

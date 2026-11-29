@@ -144,11 +144,10 @@ func (s *server) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	tenant := s.tenant
-	if ac := auth.FromRequest(r); ac != nil && ac.Tenant != "" {
+	if requestedTenant := auth.HeaderValue(r, "X-Tenant-ID"); requestedTenant != "" {
+		tenant = requestedTenant
+	} else if ac := auth.FromRequest(r); ac != nil && ac.Tenant != "" {
 		tenant = ac.Tenant
-	}
-	if scope == configsvc.ScopeOrg {
-		tenant = scopeID
 	}
 	admitted := false
 	var auditErr error
@@ -187,9 +186,10 @@ func (s *server) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 			writeErrorJSON(w, http.StatusInternalServerError, "config not set: its audit entry was not stored")
 		} else if errors.Is(err, errManagedConfigKey) {
 			msg := "system/policy bundles are written only by the policy bundle and pack APIs"
-			if scopeID == packs.PackRegistryID {
+			switch scopeID {
+			case packs.PackRegistryID:
 				msg = "system/packs installed is written only by the pack install and uninstall APIs"
-			} else if scopeID == policybundles.PolicyAuditID {
+			case policybundles.PolicyAuditID:
 				msg = "system/policy_audit entries are written only by the audit append API"
 			}
 			slog.Warn("config managed key refused", "scope", scopeStr, "scope_id", scopeID, "key", managedConfigKey(scope, scopeID), "actor", policybundles.PolicyActorID(r))
