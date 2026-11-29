@@ -378,6 +378,12 @@ control_plane:
      retention: {none: 'No TTL or retention setting; schema documents and owner records persist until deleted, and the id index keeps the newest 500 ids'},
      deletion: {paths: [{path: core/infra/schema/registry.go, symbol: Registry.Delete}, {path: core/infra/schema/registry.go, symbol: Registry.DeleteOwned}]},
      legal_hold: {applies: false, reason: Schema deletes do not consult legal holds}}
+  - {id: DI-C57, class: hashes-commitments,
+     storage: {kind: redis_key, location: 'One global Redis hash; fields are full tenant audit stream keys', redis_keys: [{pattern: 'audit:chain-meta:hmac-activation', path: core/audit/chain.go}], writers: [{path: core/audit/chain.go, symbol: Chainer.Append}, {path: core/audit/chain.go, symbol: Chainer.activateHMAC}]},
+     content: {description: 'First HMAC-required sequence per tenant stream; VerifyChain reads it via readHMACActivation in core/audit/chain_verify.go', personal_data: possible},
+     retention: {none: 'No TTL or retention setting; HSETNX preserves the first activation sequence'},
+     deletion: {none: 'No automatic marker deletion path; storage deletion is operator-managed'},
+     legal_hold: {applies: false, reason: Marker writes do not consult legal holds and no automatic cleanup exists}}
 not_tenant_data:
   - {path: cmd/cordum-scheduler/main.go, patterns: ['cordum:scheduler:snapshot:writer'], reason: 'Leader lock for the worker-snapshot writer; no tenant data'}
   - {path: cmd/cordumctl/doctor.go, patterns: ['doctor:{message}'], reason: 'CLI stderr message prefix, not a Redis key'}
@@ -411,6 +417,7 @@ not_tenant_data:
   - {path: core/controlplane/gateway/packs/constants.go, patterns: ['cordum:cache:marketplace'], reason: 'Global marketplace catalog cache; no tenant content'}
   - {path: core/controlplane/gateway/policybundles/audit.go, patterns: ['api_key:{key}'], reason: 'identity_source label recorded in policy audit entries, not a Redis key'}
   - {path: core/controlplane/gateway/policybundles/rules.go, patterns: ['legacy:{rule}'], reason: 'Generated rule id inside policy bundle documents, not a Redis key'}
+  - {path: core/controlplane/safetykernel/kernel.go, patterns: ['composition-v2:{snapshot}:{hash}'], reason: 'In-process decision-cache map key (server.cache) built only by cacheKeyForRequest from the policy snapshot and a SHA-256 of the canonical request; never written to Redis or any other store'}
   - {path: core/controlplane/safetykernel/output_resource.go, patterns: ['sha256:{digest}'], reason: 'Digest string prefix, not a Redis key'}
   - {path: core/controlplane/safetykernel/policy_signature_report.go, patterns: ['cordum:safety:policy_signature:{instance}'], reason: 'Per-instance policy signature report (sources, key count, mode); no tenant data'}
   - {path: core/controlplane/scheduler/engine.go, patterns: ['cordum:scheduler:input_fail_open_total'], reason: 'Global counter of safety fail-open decisions; no tenant data'}

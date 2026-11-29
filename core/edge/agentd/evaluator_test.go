@@ -448,6 +448,54 @@ func TestEvaluatorInlineApprovalEvidenceRecordsHookOutcome(t *testing.T) {
 	}
 }
 
+func TestEvaluatorSeparatesConcurrentArtifactDigests(t *testing.T) {
+	t.Parallel()
+	client := &artifactEvaluateClient{newBlockingEvaluateClient(coalescedAllowResponse(), nil)}
+	evaluator := NewEvaluator(EvaluatorConfig{
+		Client: client, State: evaluatorTestState(edgecore.PolicyModeEnforce), HookTimeout: 5 * time.Second,
+	})
+	var registered, done sync.WaitGroup
+	registered.Add(2)
+	evaluator.coalesceWaitHook = registered.Done
+	decisions := make([]claude.AgentdDecision, 2)
+	errs := make([]error, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for i, digest := range []string{"allow", "deny"} {
+		req := evaluatorCoalesceRequest()
+		req.Labels["artifact.digest"] = digest
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			decisions[i], errs[i] = evaluator.EvaluateHook(ctx, req)
+		}()
+	}
+	waitForCoalesceWaiters(t, &registered)
+	close(client.release)
+	done.Wait()
+	if calls := client.callCount(); calls != 2 {
+		t.Errorf("gateway evaluate calls = %d, want 2", calls)
+	}
+	for i, want := range []claude.Decision{claude.DecisionAllow, claude.DecisionDeny} {
+		if errs[i] != nil || decisions[i].Decision != want {
+			t.Errorf("caller %d = %#v, %v; want %s", i, decisions[i], errs[i], want)
+		}
+	}
+}
+
+type artifactEvaluateClient struct{ *blockingEvaluateClient }
+
+func (c *artifactEvaluateClient) Evaluate(ctx context.Context, req EvaluateRequest) (*EvaluateResponse, error) {
+	resp, err := c.blockingEvaluateClient.Evaluate(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if req.Labels["artifact.digest"] == "deny" {
+		resp.Decision, resp.PermissionDecision, resp.CacheEligible = string(edgecore.DecisionDeny), "deny", false
+	}
+	return resp, nil
+}
+
 func TestLocalServerUsesConfiguredEvaluator(t *testing.T) {
 	t.Parallel()
 

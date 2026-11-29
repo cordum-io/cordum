@@ -1,11 +1,15 @@
 package bus
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -25,7 +29,8 @@ import (
 // writers reach none beyond the streams and Redis keys named here.
 
 // TestRetentionProofDIC21 publishes a marker to one durable subject of each
-// stream and requires JetStream MaxAge to remove it. 2m is the lowest MaxAge
+// stream and requires JetStream MaxAge to remove it from messages and StoreDir
+// file contents. 2m is the lowest MaxAge
 // the streams accept: their Duplicates window is 2m, and nats-server refuses a
 // MaxAge below it (server/stream.go, "duplicates window can not be larger then
 // max age"). The subtests run in order because t.Setenv forbids t.Parallel.
@@ -35,7 +40,7 @@ func TestRetentionProofDIC21(t *testing.T) {
 		t.Setenv(envUseJetStream, "1")
 		t.Setenv(envJSMaxAge, maxAge.String())
 		ns := startTestNATSServer(t, true)
-		proveStreamMaxAge(t, newRetentionProofBus(t, ns), maxAge)
+		proveStreamMaxAge(t, newRetentionProofBus(t, ns), ns.StoreDir(), maxAge)
 	})
 	t.Run("lowered_on_existing_streams", func(t *testing.T) {
 		t.Setenv(envUseJetStream, "1")
@@ -43,7 +48,7 @@ func TestRetentionProofDIC21(t *testing.T) {
 		ns := startTestNATSServer(t, true)
 		newRetentionProofBus(t, ns) // creates the streams at the 7d default
 		t.Setenv(envJSMaxAge, maxAge.String())
-		proveStreamMaxAge(t, newRetentionProofBus(t, ns), maxAge) // an operator restart
+		proveStreamMaxAge(t, newRetentionProofBus(t, ns), ns.StoreDir(), maxAge) // an operator restart
 	})
 }
 
@@ -141,7 +146,7 @@ func retentionProofPacket(t *testing.T, subject string) []byte {
 
 // proveStreamMaxAge requires both streams at maxAge, publishes one marker to
 // each, finds it, waits for MaxAge to empty the streams, then finds no trace.
-func proveStreamMaxAge(t *testing.T, b *NatsBus, maxAge time.Duration) {
+func proveStreamMaxAge(t *testing.T, b *NatsBus, storeDir string, maxAge time.Duration) {
 	t.Helper()
 	streams := map[string]string{streamSys: capsdk.SubjectSubmit, streamJobs: "job.dic21.proof"}
 	for stream := range streams {
@@ -169,6 +174,11 @@ func proveStreamMaxAge(t *testing.T, b *NatsBus, maxAge time.Duration) {
 			t.Fatalf("%s holds the marker at %v; want one message", stream, seqs)
 		}
 	}
+	// Read files only before expiry and after both streams empty: on Windows,
+	// an open read handle can prevent the server from removing a block.
+	for stream := range streams {
+		requireStoreMarker(t, storeDir, marker+"-"+stream, true)
+	}
 	deadline := time.Now().Add(maxAge + time.Minute)
 	for stream := range streams {
 		for {
@@ -188,6 +198,50 @@ func proveStreamMaxAge(t *testing.T, b *NatsBus, maxAge time.Duration) {
 			t.Fatalf("%s still holds the marker at %v", stream, seqs)
 		}
 	}
+	requireStoreMarker(t, storeDir, marker, false)
+}
+
+func requireStoreMarker(t *testing.T, dir, marker string, present bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		hits := storeMarkerFiles(t, dir, marker)
+		if (len(hits) != 0) == present {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("StoreDir marker %q: files=%v; want present=%t", marker, hits, present)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func storeMarkerFiles(t *testing.T, dir, marker string) []string {
+	t.Helper()
+	var hits []string
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err == nil && bytes.Contains(data, []byte(marker)) {
+			hits = append(hits, path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatalf("read StoreDir: %v", err)
+	}
+	return hits
 }
 
 // streamMarkerSeqs reads every sequence the stream has issued and returns those

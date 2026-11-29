@@ -24,8 +24,8 @@ import (
 // TestRetentionProofDIC13 uses the store's fixed defaults (30d retention, 180
 // history entries; neither has a setting). A marker snapshot carries two
 // markers: the text marker in InstallID and Version, and its dated key name,
-// which is also its cordum:telemetry:history member. CollectedAt values stay
-// near now, one second apart, so the history score cutoff keeps them.
+// which is also its cordum:telemetry:history member. The count case keeps
+// CollectedAt near now; the TTL case backdates it to drive the score cutoff.
 // cordum:telemetry:snapshot:last is DI-C14 (no cleanup path): only a newer
 // snapshot replaces it, so each case saves newer snapshots after the marker.
 func TestRetentionProofDIC13(t *testing.T) {
@@ -43,15 +43,21 @@ func TestRetentionProofDIC13(t *testing.T) {
 		requireNoTrace(t, client, marker)
 		requireNoTrace(t, client, dated)
 	})
-	// The TTL case checks the text marker only: the expired key's name stays a
-	// history member until the count trim or a later save's cutoff drops it.
+	// The TTL removes the text marker; a later save's score cutoff must also
+	// remove the expired key's name from the history.
 	t.Run("ttl", func(t *testing.T) {
 		mr, client, marker := newProofRedis(t)
 		s := NewStoreWithClient(client)
-		dated := saveSnapshot(t, s, TelemetryPayload{CollectedAt: at(0), InstallID: marker, Version: marker + "-version"})
+		collectedAt := time.Now().UTC().Add(-defaultRetention + 2*time.Second)
+		dated := saveSnapshot(t, s, TelemetryPayload{CollectedAt: collectedAt, InstallID: marker, Version: marker + "-version"})
 		saveSnapshot(t, s, TelemetryPayload{CollectedAt: at(1), InstallID: "newer", Version: "newer"})
 		expireJustPast(t, mr, client, defaultRetention, marker, dated)
 		requireNoTrace(t, client, marker)
+		requireTrace(t, client, dated, "cordum:telemetry:history:"+dated)
+		// Scores have whole-second precision. Cross that boundary before saving.
+		time.Sleep(time.Until(collectedAt.Add(defaultRetention + time.Second + 50*time.Millisecond)))
+		saveSnapshot(t, s, TelemetryPayload{CollectedAt: time.Now().UTC(), InstallID: "newest", Version: "newest"})
+		requireNoTrace(t, client, dated)
 	})
 }
 

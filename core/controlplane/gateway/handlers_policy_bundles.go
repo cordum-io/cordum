@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -19,6 +20,7 @@ import (
 	"github.com/cordum/cordum/core/controlplane/gateway/auth"
 	"github.com/cordum/cordum/core/controlplane/gateway/packs"
 	"github.com/cordum/cordum/core/controlplane/gateway/policybundles"
+	"github.com/cordum/cordum/core/controlplane/safetykernel"
 	"github.com/cordum/cordum/core/infra/config"
 	"github.com/cordum/cordum/core/infra/timeutil"
 	"github.com/cordum/cordum/core/licensing"
@@ -468,6 +470,18 @@ type policyBundleDetailWithShadow struct {
 	Shadow *policyshadow.ShadowPolicySummary `json:"shadow,omitempty"`
 }
 
+func validatePolicyBundleCandidate(bundleID, content string) error {
+	policy, err := config.ParseSafetyPolicy([]byte(policybundles.SanitizePolicyBundleYAML(content)))
+	if err == nil {
+		// The gateway has no scanner registry; references are checked at reload.
+		err = safetykernel.ValidatePolicyCandidate(policy, nil)
+	}
+	if err != nil {
+		return fmt.Errorf("policy bundle %q: %w", bundleID, err)
+	}
+	return nil
+}
+
 func (s *server) handlePutPolicyBundle(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStoreAndPermissionOrRole(w, r, auth.PermPolicyWrite, []string{"admin"}, s.configSvc) {
 		return
@@ -491,8 +505,8 @@ func (s *server) handlePutPolicyBundle(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, "content required")
 		return
 	}
-	if _, err := config.ParseSafetyPolicy([]byte(content)); err != nil {
-		writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, fmt.Sprintf("invalid policy content: %v", err))
+	if err := validatePolicyBundleCandidate(bundleID, content); err != nil {
+		writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, err.Error())
 		return
 	}
 
@@ -739,6 +753,17 @@ func (s *server) handlePublishPolicyBundles(w http.ResponseWriter, r *http.Reque
 		bundles[bundleID] = bundle
 	}
 	if err := policybundles.ValidateBundles(bundles); err != nil {
+		writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, err.Error())
+		return
+	}
+	var problems []error
+	for _, bundleID := range slices.Sorted(maps.Keys(bundles)) {
+		// PolicyBundleContent uses BundleEnabled, including its default-on rule.
+		if content, ok := policybundles.PolicyBundleContent(bundles[bundleID]); ok && strings.TrimSpace(content) != "" {
+			problems = append(problems, validatePolicyBundleCandidate(bundleID, content))
+		}
+	}
+	if err := errors.Join(problems...); err != nil {
 		writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, err.Error())
 		return
 	}
@@ -1378,10 +1403,11 @@ func prependPolicyAuditEntry(doc *configsvc.Document, added ...policybundles.Pol
 	return nil
 }
 
-// appendPolicyAudit stores entry in the policy audit log whatever happens to
+// storePolicyAudit stores entry in the policy audit log whatever happens to
 // the request context. It retries a concurrent change to the log, refuses to
 // replace an entries list it cannot parse, and logs and returns a failure.
-func (s *server) appendPolicyAudit(ctx context.Context, entry policybundles.PolicyAuditEntry) error {
+// The returned entry is normalized and stored; no SIEM event is sent.
+func (s *server) storePolicyAudit(ctx context.Context, entry policybundles.PolicyAuditEntry) (policybundles.PolicyAuditEntry, error) {
 	entry = normalizePolicyAuditEntry(entry)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), policyAuditTimeout)
 	defer cancel()
@@ -1394,9 +1420,17 @@ func (s *server) appendPolicyAudit(ctx context.Context, entry policybundles.Poli
 	})
 	if err != nil {
 		slog.Error("policy audit entry not persisted", "action", entry.Action, "resource_type", entry.ResourceType, "resource_id", entry.ResourceID, "error", err)
-		return fmt.Errorf("policy bundle append audit: %w", err)
+		return policybundles.PolicyAuditEntry{}, fmt.Errorf("policy bundle append audit: %w", err)
 	}
+	return entry, nil
+}
 
+// appendPolicyAudit stores entry durably before exporting it to SIEM.
+func (s *server) appendPolicyAudit(ctx context.Context, entry policybundles.PolicyAuditEntry) error {
+	entry, err := s.storePolicyAudit(ctx, entry)
+	if err != nil {
+		return err
+	}
 	// Fan-out to SIEM exporter (non-blocking) after persistence.
 	if s.auditExporter != nil {
 		s.auditExporter.Send(policybundles.AuditEntryToSIEM(entry, s.tenant))
@@ -1492,16 +1526,4 @@ func writePolicyCommitError(w http.ResponseWriter, r *http.Request, op string, e
 		return
 	}
 	writeInternalError(w, r, op, err)
-}
-
-func (s *server) appendAuditEntryNamed(ctx context.Context, action, resourceType, resourceID, resourceName, actorID, role, message string) {
-	_ = s.appendPolicyAudit(ctx, policybundles.PolicyAuditEntry{
-		Action:       action,
-		ResourceType: resourceType,
-		ResourceID:   resourceID,
-		ResourceName: resourceName,
-		ActorID:      actorID,
-		Role:         role,
-		Message:      message,
-	})
 }
