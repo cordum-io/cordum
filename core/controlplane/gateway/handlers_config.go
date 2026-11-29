@@ -143,11 +143,11 @@ func (s *server) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	tenant := s.tenant
-	if requestedTenant := auth.HeaderValue(r, "X-Tenant-ID"); requestedTenant != "" {
-		tenant = requestedTenant
-	} else if ac := auth.FromRequest(r); ac != nil && ac.Tenant != "" {
-		tenant = ac.Tenant
+	// Name the target tenant only when the caller may act for it; on a denial
+	// storePolicyAudit attributes the caller's own tenant.
+	tenant, err := s.resolveTenant(r, "")
+	if err != nil {
+		tenant = ""
 	}
 	admitted := false
 	var auditErr error

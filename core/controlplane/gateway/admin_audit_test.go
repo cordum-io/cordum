@@ -510,17 +510,28 @@ func TestKeyAuditDeniedChildIsNotIssued(t *testing.T) {
 }
 
 func TestConfigAuditTargetTenant(t *testing.T) {
-	s, _, _, _ := auditPersistServer(t)
-	req := adminAuditRequest(http.MethodPost, "/", `{"scope":"team","scope_id":"team-audit","data":{"audit_probe":"on"}}`)
-	req.Header.Set("X-Tenant-ID", "target")
-	auth.FromRequest(req).AllowCrossTenant = true
-	rec := httptest.NewRecorder()
-	s.handleSetConfig(rec, req)
-	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
-	entries, err := s.loadPolicyAudit(context.Background())
-	require.NoError(t, err)
-	require.Len(t, entries, 1)
-	require.Equal(t, "target", entries[0].Tenant)
+	for _, tc := range []struct {
+		name, body, header, want string
+		crossTenant              bool
+	}{
+		{"cross-tenant caller names target", `{"scope":"team","scope_id":"team-audit","data":{"audit_probe":"on"}}`, "target", "target", true},
+		{"tenant-scoped caller cannot name another", `{"scope":"system","scope_id":"audit-probe","data":{"audit_probe":"on"}}`, "other", "default", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, _, _ := auditPersistServer(t)
+			s.auth = &auth.BasicAuthProvider{}
+			req := adminAuditRequest(http.MethodPost, "/", tc.body)
+			req.Header.Set("X-Tenant-ID", tc.header)
+			auth.FromRequest(req).AllowCrossTenant = tc.crossTenant
+			rec := httptest.NewRecorder()
+			s.handleSetConfig(rec, req)
+			require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+			entries, err := s.loadPolicyAudit(context.Background())
+			require.NoError(t, err)
+			require.Len(t, entries, 1)
+			require.Equal(t, tc.want, entries[0].Tenant)
+		})
+	}
 }
 
 func TestAdminAudit_CreateAgentAnswers500(t *testing.T) {
