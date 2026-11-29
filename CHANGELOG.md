@@ -680,6 +680,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   `DeleteContext`, `PutResult` and `GetResult`) keep a caller's context
   deadline, whether longer or shorter than 2s, and apply their 2s default
   only to a context without a deadline (task-46ad2f61).
+- Docs: the policy-authority snapshot section and output-policy scanner definitions describe the kernel's effective-policy snapshot and the identical-scanner-file requirement across kernel replicas (task-9cf5a7b5).
 - Docs: Edge overview, Claude Code, CLI and runbook outage statements now follow
   the failure and partition behavior contract's measured hook and Gateway probes.
   The P0 decision table is labeled design intent; agentd Gateway-outage handling
