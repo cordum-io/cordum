@@ -20,7 +20,8 @@ func artifactIsInterpreter(field string) bool {
 
 // artifactRecognized returns "" when the binding models the program and every
 // argument of a command, and the unbound reason otherwise. KUBECONFIG=
-// assignments may come first. kubectl is modeled when artifactKubectlArgs
+// assignments may come first. A program word containing '/' must name a file
+// hashed exactly as written. kubectl is modeled when artifactKubectlArgs
 // recognizes its arguments and every file they name is in the digest. A listed
 // interpreter is modeled when its first argument is a script file in the
 // digest, named without a '..' element: node resolves its script by name
@@ -39,6 +40,8 @@ func artifactRecognized(fields []string, cwd string, inputs *artifactInputs) str
 	switch {
 	case len(fields) == 0 || strings.Contains(fields[0], "="):
 		// An assignment before the program: the shell runs the next word.
+		return "unrecognized"
+	case strings.Contains(fields[0], "/") && !hashed(fields[0]):
 		return "unrecognized"
 	case artifactIsKubectl(fields[0]):
 		_, files, ok := artifactKubectlArgs(fields[1:])
