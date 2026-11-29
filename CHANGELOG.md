@@ -718,6 +718,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - Docs: the policy-authority snapshot section and output-policy scanner definitions describe the kernel's effective-policy snapshot and the identical-scanner-file requirement across kernel replicas (task-9cf5a7b5).
 - Docs: the Safety Kernel reload section and MCP policy-bundle tool page now describe whole-candidate policy validation and the last known-good policy on a rejected reload (task-eb096e08).
 
+- Docs: the scheduler-internals approval flow and the approval troubleshooting tables now describe the fresh Safety Kernel decision at dispatch and the `DENIED` outcome when a policy change invalidates a waiting approval (task-43dd48e1).
 - Docs: Edge overview, Claude Code, CLI and runbook outage statements now follow
   the failure and partition behavior contract's measured hook and Gateway probes.
   The P0 decision table is labeled design intent; agentd Gateway-outage handling
