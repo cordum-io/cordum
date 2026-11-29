@@ -15,6 +15,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Edge agentd: an in-flight evaluation and a cached safe allow are shared only between hook calls with the same `artifact.*` and `kube.*` labels (task-e7eb34a4).
+
 - Edge agentd: when a hook call stops waiting for an evaluation it shares with identical calls, nothing more is written to its event buffer after it returns (task-e515dc32).
 
 - Safety kernel: graceful shutdown now also stops the admin HTTP server, and
