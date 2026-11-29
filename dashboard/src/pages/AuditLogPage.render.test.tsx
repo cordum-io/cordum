@@ -403,6 +403,7 @@ describe("R11B event authentication", () => {
     [20, { status: "partial" }, "Authentication unavailable"],
     [20, { gaps: [{ at_seq: 21, type: "hmac_missing" }] }, "Authentication unavailable"],
     [20, { hmac_activated_seq: 0 }, "Hash-chain only"],
+    [20, { integrity: undefined, hmac_activated_seq: undefined, unauthenticated_events: undefined }, "Hash-chain only"],
     [20, { gaps: [{ at_seq: 20, type: "retention_trimmed" }] }, "Pending"],
   ] satisfies [number, Partial<AuditVerifyResult>, string][])("seq %s / %j shows %s", async (seq, override, label) => {
     setUserRole("admin");

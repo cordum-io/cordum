@@ -24,8 +24,8 @@ import { useAuditChainUI } from "../state/auditChain";
 // ---------------------------------------------------------------------------
 // Status presentation model
 //
-// The card has three resting states that map directly to the gateway's
-// VerifyResult.status field. Each state picks an icon, tone colour, glyph,
+// The shared display verdict accounts for status, authentication and gaps.
+// Each state picks an icon, tone colour, glyph,
 // and short human label — keeping the decision table in one place so the
 // rendering code below stays declarative.
 // ---------------------------------------------------------------------------
@@ -106,10 +106,7 @@ const TONE_CLASSES: Record<StatusConfig["tone"], string> = {
 // ---------------------------------------------------------------------------
 // Gap classification → row tone
 //
-// Retention_trimmed is the "everything is fine, just old" row — it should
-// never read as alarming. The other three map to distinct severities so an
-// operator scanning the expanded panel can sort tampering from noise at a
-// glance.
+// Retention is expected; a missing key is unavailable evidence, not tampering.
 // ---------------------------------------------------------------------------
 
 const GAP_TONE: Record<AuditVerifyGap["type"], StatusConfig["tone"]> = {
@@ -163,8 +160,7 @@ export function summarizeGaps(gaps: AuditVerifyGap[]): GapBucket[] {
 }
 
 // ---------------------------------------------------------------------------
-// deriveStatus — resolves the four-way status used by the card
-// (ok / compromised / partial / loading+error+unknown) from react-query
+// deriveStatus — resolves the display verdict and loading/error state
 // state. Exported for tests so the loading/error branches are pinned.
 // ---------------------------------------------------------------------------
 

@@ -179,11 +179,7 @@ describe("useAuditChainUI", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Integration sanity: the three gateway response shapes drive the expected
-// UI state keys. This is the "msw mocks for the three states" assertion
-// expressed at the data-plane boundary — the dashboard has no msw
-// installed, so we feed the shapes directly into deriveStatus +
-// summarizeGaps and assert the observable surface.
+// Render the wire response as well as the pure state/grouping helpers.
 // ---------------------------------------------------------------------------
 
 describe("R11B card authentication display", () => {
@@ -207,12 +203,19 @@ describe("R11B card authentication display", () => {
     if (label === "Authentication unavailable") expect(view.container.textContent).not.toMatch(/tampering|retention trimmed/i);
   });
 
-  it("does not authenticate legacy empty results or invent an activation", async () => {
+  it.each([0, 42])("does not authenticate legacy results with %s events", async (count) => {
     const { integrity: _integrity, hmac_activated_seq: _activation, unauthenticated_events: _count, ...legacy } = intact();
-    server.use(http.get("*/api/v1/audit/verify", () => HttpResponse.json({ ...legacy, total_events: 0, verified_events: 0 })));
+    server.use(http.get("*/api/v1/audit/verify", () => HttpResponse.json({ ...legacy, total_events: count, verified_events: count })));
     const view = renderWithProviders(<AuditChainCard tenant="acme" />);
     await view.findByText("Hash-chain only", { selector: "[role=status]" });
     expect(view.getByText("HMAC activation").nextElementSibling?.textContent).toBe("Unknown");
+  });
+
+  it("shows retention-only partial evidence without authenticated success", async () => {
+    server.use(http.get("*/api/v1/audit/verify", () => HttpResponse.json(partial())));
+    const view = renderWithProviders(<AuditChainCard tenant="acme" />);
+    const badge = await view.findByText("Retention trimmed", { selector: "[role=status]" });
+    expect(badge.className).not.toContain("text-success");
   });
 });
 

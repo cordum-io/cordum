@@ -254,6 +254,29 @@ describe.each([false, true])("R11B widget compact=%s", (compact) => {
     expect(container.textContent).toContain("Authentication unavailable");
     expect(container.textContent).not.toMatch(/Authenticated|RETENTION TRIMMED/);
   });
+
+  it("shows no activation without a success tone", () => {
+    queryState.data = { ...ok(), hmac_activated_seq: 0, unauthenticated_events: 420, integrity: "hash_chain_only" };
+    const { container } = render(<ChainIntegrityWidget tenant="acme" compact={compact} />);
+    expect(container.textContent).toContain("HMAC activation: None");
+    expect(container.textContent).toContain("420 events before activation");
+    expect(container.querySelector(".text-success")).toBeNull();
+  });
+});
+
+it("keeps mixed failure, missing-key and retention evidence separate", () => {
+  queryState.data = { ...ok(), gaps: [
+    { at_seq: 1, type: "retention_trimmed" },
+    { at_seq: 20, type: "hmac_unverified" },
+    { at_seq: 22, type: "hmac_missing" },
+  ] };
+  const { container } = render(<ChainIntegrityWidget tenant="acme" />);
+  expect(container.querySelector("[data-state]")?.getAttribute("data-state")).toBe("compromised");
+  expect(container.textContent).toContain("Required signature missing");
+  expect(container.textContent).toContain("1 tamper signal");
+  expect(container.textContent).toContain("1 authentication gap(s)");
+  expect(container.querySelector("a")?.getAttribute("href")).toBe("/audit?seqFrom=20&seqTo=22");
+  expect(container.textContent).not.toContain("No tampering detected");
 });
 
 describe("ChainIntegrityWidget rendering", () => {

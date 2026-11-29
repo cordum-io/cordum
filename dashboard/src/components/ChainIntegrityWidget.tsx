@@ -27,17 +27,15 @@ import { auditDisplayState, AUDIT_GAP_LABEL, formatHmacActivation, isAuditFailur
 // ChainIntegrityWidget
 //
 // A large governance-surface card that renders the current state of the
-// tenant's audit hash-chain verification. Five resting states map to the
-// gateway's VerifyResult.status with an additional NOT_CHECKED state for
+// tenant's audit linkage and authentication evidence, with NOT_CHECKED for
 // the first-load-before-any-data edge case (and for graceful degradation
 // when the hook is disabled / errored out before producing a result).
 //
 // Design vocabulary: governance surface-card + ShieldCheck/ShieldQuestion/
 // AlertOctagon icons from lucide + CSS-var tokens (success/warning/danger/
 // muted). We lean into compliance-grade severity differentiation between
-// partial (retention trimmed — expected, amber) and compromised (tamper
-// detected — red). Retention trimming is normal day-to-day; tampering is
-// a pager incident.
+// retention (expected, amber), unavailable authentication (amber) and
+// compromised evidence (red).
 // ---------------------------------------------------------------------------
 
 type WidgetState =
