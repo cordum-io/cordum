@@ -1724,6 +1724,7 @@ func (s *server) setPolicyWithInvariants(ctx context.Context, policy *config.Saf
 	if snapshot != "" {
 		s.snapshots = append([]string{snapshot}, s.snapshots...)
 		if len(s.snapshots) > snapshotHistoryMax {
+			clear(s.snapshots[snapshotHistoryMax:])
 			s.snapshots = s.snapshots[:snapshotHistoryMax]
 		}
 	}
