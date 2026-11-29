@@ -14,6 +14,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   at each append, in the store and the cordumctl governance helper (task-f6a68292).
 
 ### Fixed
+- Dashboard audit verification distinguishes authenticated integrity from hash-chain-only linkage, shows events before HMAC activation, and reports missing, mismatched or unavailable signatures without a verified badge. No configuration changes are required.
 
 - Edge agentd: an in-flight evaluation and a cached safe allow are shared only between hook calls with the same `artifact.*` and `kube.*` labels (task-e7eb34a4).
 

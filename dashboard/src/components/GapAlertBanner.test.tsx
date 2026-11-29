@@ -90,7 +90,7 @@ describe("GapAlertBanner", () => {
     const { container } = render(<GapAlertBanner tenant="acme" />);
     expect(container.querySelector("[role=alert]")).not.toBeNull();
     expect(container.textContent).toContain("#14305");
-    expect(container.querySelector('a[href="/audit?seqFrom=14305&seqTo=14305"]')).not.toBeNull();
+    expect(container.querySelector("a")?.getAttribute("href")).toBe("/audit?seqFrom=14305&seqTo=14305");
     if (type === "hmac_unverified") {
       expect(container.textContent).toContain("Authentication unavailable");
       expect(container.textContent).not.toMatch(/tamper|retention/i);

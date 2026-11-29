@@ -37,6 +37,9 @@ describe("useAuditVerify types", () => {
   it("ChainVerifyResult shape compiles with all optional + required fields", () => {
     const r: ChainVerifyResult = {
       status: "ok",
+      hmac_activated_seq: 1,
+      unauthenticated_events: 0,
+      integrity: "authenticated",
       total_events: 10,
       verified_events: 10,
       gaps: [],
