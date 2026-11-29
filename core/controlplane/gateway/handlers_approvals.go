@@ -805,7 +805,7 @@ func (s *server) approvalRepairPlan(ctx context.Context, jobID string) (*store.A
 			if len(resp.GetSnapshots()) > 0 {
 				currentSnapshot = strings.TrimSpace(resp.GetSnapshots()[0])
 			}
-			if currentSnapshot != "" && snapshotBase(currentSnapshot) != snapshotBase(snapshot.SafetyRecord.PolicySnapshot) {
+			if currentSnapshot != "" && currentSnapshot != snapshot.SafetyRecord.PolicySnapshot {
 				opts.StaleSnapshot = true
 			}
 		}
@@ -1253,7 +1253,7 @@ func (s *server) handleApproveJob(w http.ResponseWriter, r *http.Request) {
 				result = handlerResult{http.StatusBadGateway, "safety kernel snapshot unavailable"}
 				return nil
 			}
-			if snapshotBase(currentSnapshot) != snapshotBase(policySnapshot) {
+			if currentSnapshot != policySnapshot {
 				// Policy changed since the approval was created. Re-evaluate
 				// the CURRENT policy against the stored request before
 				// admitting the human approval — without this check, a job
@@ -1902,9 +1902,8 @@ func (s *server) handleApprovalContext(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, response)
 }
 
-// snapshotBase returns the base policy hash from a combined snapshot string.
-// Combined snapshots have the form "base|cfg:hash"; this extracts just "base"
-// so that config-overlay changes don't invalidate existing approvals.
+// snapshotBase returns the base policy hash for audit fields and display.
+// Approval drift checks compare the complete snapshot identity instead.
 func snapshotBase(snap string) string {
 	if i := strings.Index(snap, "|"); i >= 0 {
 		return snap[:i]
