@@ -655,15 +655,15 @@ claims:
     evidence: "At 549772371995b9eb5a95a2c6c8685551e0231724 Engine.verifyDelegationBeforeDispatch returns an error for a delegated request without a token store or token and for a failed verification, and the two tests cover revocation and a transient lineage failure."
     public_sources: ["cordum:docs/release-notes/v1.3.0.md:42"]
   - id: CLM-086
-    statement: "The Safety Kernel's require-human threshold downgrades an input-rule DENY using only the rule severity, the findings' severity and confidence and whether an action descriptor is present, not context declared in the request."
+    statement: "The Safety Kernel's require-human threshold downgrades an input-rule DENY only for a rule marked `reviewable: true`, using only that flag, the rule severity, the findings' severity and confidence and whether an action descriptor is present, not context declared in the request."
     boundary: "Input-rule DENY outcomes evaluated with a configured require-human threshold in the Safety Kernel."
     status: supported
     invariants: []
     findings: []
     enforcement_points: [{"path":"core/controlplane/safetykernel/input_policy.go","symbol":"shouldDowngradeDenyToRequireHuman"}]
-    tests: [{"package":"core/controlplane/safetykernel","name":"TestShouldDowngradeDenyToRequireHuman_FalsePositiveScenarios"},{"package":"core/controlplane/safetykernel","name":"TestShouldDowngradeDenyToRequireHuman_HighSeverityActionBoundStaysDeny"}]
-    evidence: "At 549772371995b9eb5a95a2c6c8685551e0231724 shouldDowngradeDenyToRequireHuman takes only the rule, findings, action descriptor and threshold, and the two tests cover downgrades and an action-bound DENY; no test supplies context-declaring input text."
-    public_sources: ["cordum:docs/safety/decision-thresholds.md:122"]
+    tests: [{"package":"core/controlplane/safetykernel","name":"TestShouldDowngradeDenyToRequireHuman_FalsePositiveScenarios"},{"package":"core/controlplane/safetykernel","name":"TestShouldDowngradeDenyToRequireHuman_HighSeverityActionBoundStaysDeny"},{"package":"core/controlplane/safetykernel","name":"TestInputRuleReviewableThresholds"}]
+    evidence: "At c6bfce6008daa3891e5c96b2fce4409d42d66244 shouldDowngradeDenyToRequireHuman returns false for a rule not marked reviewable and otherwise takes only the findings, action descriptor and threshold. TestInputRuleReviewableThresholds covers unmarked, reviewable false, reviewable true and at-the-floor rules through the kernel, and the other two tests cover downgrades and an action-bound DENY; no test supplies context-declaring input text."
+    public_sources: ["cordum:docs/safety/decision-thresholds.md:60","cordum:docs/safety/decision-thresholds.md:154"]
   - id: CLM-087
     statement: "The Windows agentd installer reads secrets as secure strings and zeroes the unmanaged copy after unwrapping it for cmdkey."
     boundary: "tools/scripts/agentd-install/install.ps1 on Windows; the cmdkey command line and the managed string are not covered."

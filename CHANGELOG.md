@@ -311,6 +311,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Documentation
 
+- Input policy: `docs/safety/decision-thresholds.md` and claim CLM-086 now state that the `require_human` thresholds act only on input deny rules marked `reviewable: true`, and name the tests that cover it (task-4adb51d1).
+
 - Edge observe contract: clarify that reachable governance applies deny, approval and
   throttle decisions, while a Gateway or kernel outage allows with degraded evidence.
   Add observe decision tests and close the matrix's agentd throttle test gap; runtime
