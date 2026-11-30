@@ -16,6 +16,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Audit chain verification lists at most 1,000 `missing` gap entries per walk while keeping the `compromised` verdict, and stops when its request context is cancelled (task-f52688f1).
+
 - API-key issuance, worker credential issuance/rotation, and generic config writes
   now require durable, attributed audit admission before mutation; an audit failure
   returns an error without applying the change. Generic config writes cannot replace
