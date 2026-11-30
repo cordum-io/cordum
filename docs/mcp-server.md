@@ -171,22 +171,22 @@ limits. Single-use approval is handled by the approval store consume path; the
 (the checks exist, and their end-to-end qualification is open).
 
 `ALLOW_WITH_CONSTRAINTS` remains a compatibility/future-typed dispatcher
-shape for policy-bundle/SafetyKernel constraints and fake-dispatcher
-tests outside the production action-gate pipeline. When such a
-non-actiongate dispatcher returns `ALLOW_WITH_CONSTRAINTS` with a
-structured constraint payload, the payload propagates to both pre and
-post events:
+shape that only a deployment's own `mcp.PolicyDispatcher` can return. The
+MCP tool-call path applies none of the five `PolicyConstraints` kinds
+(budgets, sandbox, toolchain, diff, redaction level), and an unknown kind
+counts as unapplied too. An `ALLOW`, `ALLOW_WITH_CONSTRAINTS` or
+`REQUIRE_HUMAN` decision that carries a non-empty constraint map is refused:
 
-- `event.Decision = constrain` (NOT `allow`)
-- `event.Constraints = {...}` (same shape as
-  `agentd EvaluateResponse.Constraints` — single canonical wire shape
-  across hook + MCP surfaces)
-- `event.ErrorMessage` empty (AWC is an allow that carries constraints; the
-  [enforcement support matrix](contract/enforcement-matrix.yaml) records which entry points enforce them)
+- the tool is not called, and no approval is requested;
+- the client gets JSON-RPC `-32098` with `error.data.sub_reason`
+  `unenforceable_constraints` and the sorted `error.data.constraint_kinds`;
+- one `mcp.tool.failed` event records `Decision=deny` with status `blocked`
+  and keeps the map in `event.Constraints` (same shape as
+  `agentd EvaluateResponse.Constraints`).
 
-If upstream fails after that compatibility/future-typed verdict, the resulting
-`mcp.tool.failed` event still records `Decision=constrain` +
-the constraint map so the audit trail preserves the dispatcher intent.
+Tests: `TestEvaluateToolCall_UnappliedConstraintsRefuseCall`, `TestMCPServer_UnappliedConstraintsReturnNotAuthorized` and `TestMCPConstraintKindsCoverPolicyConstraints` (`core/mcp`), `TestMCPConstraintApplication` and `TestMCPPolicyGateE2E_UnappliedConstraintsBlockedOnRealEdgeStore` (gateway).
+An empty map still runs the tool; its `mcp.tool.pre` event, and its `mcp.tool.failed` event if the tool fails, record `Decision=constrain` (`TestInvokeToolWithPolicy_EmptyConstraintsUpstreamErrorRecordsConstrain`).
+The `mcp-tool-call` row of the [enforcement support matrix](contract/enforcement-matrix.yaml) predates this refusal.
 
 The operator-facing log line carries `constraint_count=<N>` so AWC
 volume from those non-actiongate paths is greppable, but never the constraint values

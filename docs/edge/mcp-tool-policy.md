@@ -13,8 +13,8 @@ falls through to the legacy direct-dispatch path (dev/test only).
 
 Production action gates are blockers/approval gates. They produce
 `ALLOW`, `DENY`, `THROTTLE`, or `REQUIRE_HUMAN`, and they do not emit
-enforceable generic constraint maps. Typed runtime constraints still
-come from policy bundles and SafetyKernel `PolicyConstraints`.
+enforceable generic constraint maps. Typed runtime constraints come from policy
+bundles and SafetyKernel `PolicyConstraints`; the MCP path applies none of them.
 
 ## Request flow
 
@@ -122,7 +122,7 @@ universal "no claim text wins" rule.
 | Decision | Behaviour |
 | --- | --- |
 | `ALLOW` | Forward to upstream; emit `mcp.tool.pre` then `mcp.tool.post`. |
-| `ALLOW_WITH_CONSTRAINTS` | Compatibility/future-typed dispatcher path only. Production action gates do not emit this decision. If a non-actiongate test/future dispatcher returns it, the MCP bridge forwards like ALLOW and emits `Decision=CONSTRAIN` with the provided typed constraints; do not rely on action-gate `Constraints` for enforcement. |
+| `ALLOW_WITH_CONSTRAINTS` | Compatibility/future-typed dispatcher path only. Production action gates do not emit this decision. The MCP path applies no constraint kind, so a non-empty constraint map is refused before the tool runs: JSON-RPC `-32098` with `sub_reason` `unenforceable_constraints` and `constraint_kinds`, and one `mcp.tool.failed` event with `Decision=deny` (see the note below). An empty map runs the tool with `Decision=CONSTRAIN`. |
 | `DENY` | Short-circuit; emit `mcp.tool.failed`; return `IsError=true` with sanitized reason. |
 | `THROTTLE` | Short-circuit; emit `mcp.tool.failed` with code `throttled`; caller back-pressures. |
 | `REQUIRE_HUMAN` | Bridge calls `ApprovalHandoff.ConsumeActionGateDecision`; upstream is not invoked. |
@@ -141,29 +141,29 @@ store outage on an oversized event, a redaction completeness leak, or a
 nil `EventEmitter` all reject with no event emitted (we never write an
 unattributed audit row).
 
-> **Constraints persistence (post-EDGE-102).** Production action gates
-> are blockers-only and do not populate enforceable generic
-> `Constraints`. The MCP bridge still has a compatibility data plane:
-> if a non-actiongate/future typed dispatcher returns
-> `ALLOW_WITH_CONSTRAINTS`, the constraint identifiers and parameters are
-> carried on the typed `AgentActionEvent.Constraints` field
-> (`map[string]any` with `json:"constraints,omitempty"`, defined at
-> `core/edge/event.go`). The field is populated on `mcp.tool.pre`,
-> `mcp.tool.post` (`Decision=CONSTRAIN`), and `mcp.tool.failed` events,
-> per `task-3d5c4f37` follow-up commits
-> [`30c07614`](https://github.com/cordum/cordum/commit/30c07614)
-> (EDGE-102 `MCPServer.WithPolicyGate` wire-up at gateway boot) and
-> [`453ed0f4`](https://github.com/cordum/cordum/commit/453ed0f4)
-> (mcp-tool-policy AWC decision-row alignment). Structured logs emit
-> `constraint_count` only via `logToolCallDecision` — constraint
-> **values** are never logged. Dashboard and audit consumers read the
+> **Constraints on MCP tool calls.** Production action gates are blockers-only
+> and emit no `Constraints`, so only a deployment whose own `mcp.PolicyDispatcher`
+> returns a non-empty constraint map sees this refusal. The MCP tool-call path
+> applies none of the five `PolicyConstraints` kinds (budgets, sandbox, toolchain,
+> diff, redaction level), and an unknown kind counts as unapplied too
+> (`TestMCPConstraintKindsCoverPolicyConstraints`). An `ALLOW`,
+> `ALLOW_WITH_CONSTRAINTS` or `REQUIRE_HUMAN` decision that carries such a map
+> is refused before the tool runs and before any approval is requested. The
+> client gets `-32098` with `sub_reason` `unenforceable_constraints` and the
+> sorted `constraint_kinds`, and one `mcp.tool.failed` event (status `blocked`,
+> `Decision=deny`) keeps the map on the typed `AgentActionEvent.Constraints`
+> field (`core/edge/event.go`). Tests: `TestEvaluateToolCall_UnappliedConstraintsRefuseCall`,
+> `TestMCPServer_UnappliedConstraintsReturnNotAuthorized` (`core/mcp`), `TestMCPConstraintApplication`
+> and `TestMCPPolicyGateE2E_UnappliedConstraintsBlockedOnRealEdgeStore` (gateway).
+> An empty map still runs the tool; its `mcp.tool.pre` event, and its
+> `mcp.tool.failed` event if the tool fails, record `Decision=CONSTRAIN`
+> (`TestInvokeToolWithPolicy_EmptyConstraintsUpstreamErrorRecordsConstrain`).
+> Structured logs emit `constraint_count` only via `logToolCallDecision` —
+> constraint **values** are never logged. Dashboard and audit consumers read the
 > typed `Constraints` payload off the persisted event via the standard
 > `SessionExportAssembler` path (`core/edge/export.go`); the redaction
 > contract still applies, so any constraint value-shaped fields stay
-> bounded to identifiers and structured parameters, never freeform
-> tool input. Today, normal typed runtime constraints are produced by
-> policy bundles and SafetyKernel `PolicyConstraints`, not by production
-> action gates.
+> bounded to identifiers and structured parameters, never freeform tool input.
 
 ## Approval flow integration
 

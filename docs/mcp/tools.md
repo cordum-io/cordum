@@ -146,7 +146,7 @@ landing in the per-tenant audit hash chain via the existing
 | ------------- | --------------------------------------------- |
 | `-32602`      | Invalid params (missing required fields, etc.) |
 | `-32097`      | Approval gate misconfigured (middleware bug)  |
-| `-32098`      | Not authorized (scope filter denied)          |
+| `-32098`      | Not authorized (scope filter denied, or the policy stage refused constraint kinds the MCP path does not apply: `sub_reason` `unenforceable_constraints`, `constraint_kinds`; `TestMCPServer_UnappliedConstraintsReturnNotAuthorized`) |
 | `-32099`      | Approval required (see `error.data.approval_id`) |
 | `-32603`      | Internal error (gateway reachability, etc.)   |
 
