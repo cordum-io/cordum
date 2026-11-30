@@ -38,6 +38,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   still complete with their existing success statuses when evidence storage fails,
   but report `Cordum-Audit-Status: unavailable`. No configuration change is required.
 
+- Edge approvals: a program named by a path is bound only when the hook hashed the file exactly as written (task-d640f7fc).
+
 - Docs: distinguish replay admission from completion and bound processed-marker and lease guarantees; neither promises exactly-once external effects.
 
 - Approval repair binds the full policy identity: an approved job sent back to
@@ -328,6 +330,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - `cordumctl` treats a `.env` line holding only `export` as Docker Compose does: the line defines nothing, and the rest of the file is read.
 
 ### Documentation
+
+- Docs: clarify async output quarantine's first-release limit and the snapshot binding required to repair an approved job (task-2af674a9).
 
 - Pack policy snapshots: correct `docs/pack.md` to describe install-order changes
   that change the winning rule or default, and stability for bundle comments and
@@ -669,6 +673,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   `--allow-unauthenticated-http` is passed (#492, task-ee0dc819).
 
 ### Changed
+
+- Ops documentation: scope configuration, deployment, performance and audit statements to their recorded evidence.
 
 - Edge documentation: scope classifier, agentd and tenant-isolation statements to the recorded contract boundaries and tests.
 

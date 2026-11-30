@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	edgecore "github.com/cordum/cordum/core/edge"
 	"github.com/cordum/cordum/core/edge/agentd"
@@ -192,11 +193,52 @@ func artifactBindingPlatformCases(t *testing.T, cwd string) []artifactPolicyCase
 		if err := os.Chmod(shortcut, 0o400); err != nil {
 			t.Fatal(err)
 		}
-		return []artifactPolicyCase{{"system_attribute_denied_by_rule", "Bash", artifactBindingInput("bash link.sh"), 0},
+		return append([]artifactPolicyCase{{"system_attribute_denied_by_rule", "Bash", artifactBindingInput("bash link.sh"), 0},
 			{"readonly_attribute_denied_by_rule", "Bash", artifactBindingInput("bash link.lnk"), 0},
-			{"trailing_dot_denied_by_rule", "Bash", artifactBindingInput("bash deploy.sh."), 0}}
+			{"trailing_dot_denied_by_rule", "Bash", artifactBindingInput("bash deploy.sh."), 0}}, artifactBindingProgramCases(t, cwd)...)
 	}
 	return nil
+}
+
+func artifactBindingProgramCases(t *testing.T, cwd string) []artifactPolicyCase {
+	t.Helper()
+	for _, dir := range []string{"bin2", "tools", "bin3", "other4"} {
+		if err := os.MkdirAll(filepath.Join(cwd, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"bin2/kubectl.exe", "node.exe", "tools/bash.exe", "other4/kubectl"} {
+		artifactBindingWrite(t, filepath.Join(cwd, filepath.FromSlash(name)), "reviewed program\n")
+	}
+	shortcut := filepath.Join(cwd, "bin3", "kubectl.lnk")
+	artifactBindingWrite(t, shortcut, "shortcut v1\n")
+	if err := os.Chmod(shortcut, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	artifactBindingMagicLink(t, filepath.Join(cwd, "bin4"), "other4")
+	artifactBindingWrite(t, `\\?\`+filepath.Join(cwd, "node."), "node v1\n")
+	return []artifactPolicyCase{
+		{"program_exe_denied_by_rule", "Bash", artifactBindingInput("bin2/kubectl apply -f manifest.yaml"), 0},
+		{"interpreter_exe_denied_by_rule", "Bash", artifactBindingInput("./node deploy.js"), 0},
+		{"shell_exe_denied_by_rule", "Bash", artifactBindingInput("tools/bash deploy.sh"), 0},
+		{"program_shortcut_denied_by_rule", "Bash", artifactBindingInput("bin3/kubectl apply -f manifest.yaml"), 0},
+		{"program_system_dir_denied_by_rule", "Bash", artifactBindingInput("bin4/kubectl apply -f manifest.yaml"), 0},
+		{"interpreter_trailing_dot_denied_by_rule", "Bash", artifactBindingInput("./node. deploy.js"), 0},
+	}
+}
+
+func artifactBindingMagicLink(t *testing.T, path, target string) {
+	t.Helper()
+	data := append([]byte("!<symlink>"), 0xff, 0xfe)
+	for _, u := range utf16.Encode([]rune(target)) {
+		data = append(data, byte(u), byte(u>>8))
+	}
+	artifactBindingWrite(t, path, string(append(data, 0, 0)))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "attrib", "+s", path).CombinedOutput(); err != nil {
+		t.Fatalf("attrib +s: %v %s", err, out)
+	}
 }
 
 func TestArtifactBindingPolicyDeniesUnboundCommand(t *testing.T) {
