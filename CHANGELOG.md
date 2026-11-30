@@ -665,6 +665,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- Docs: the public claims baseline (`docs/contract/public-claims-baseline.md` and
+  `docs/contract/public-claims/`) classifies the protection, security, support, maturity and
+  benchmark statements in README.md, SECURITY.md, ROADMAP.md, BENCHMARKS.md, `docs/` and the
+  website against `docs/contract/claims.yaml`, which also holds entries for those statements,
+  among them ROADMAP.md's shipped items (CLM-027, CLM-028). `TestPublicClaimsBaseline`, run by
+  `go test ./...`, checks the inventory. The cordum docs statements it classed overstated or
+  unverifiable are now corrected or qualified (M0-07-DOCS).
 - Ops documentation: scope configuration, deployment, performance and audit statements to their recorded evidence.
 
 - Edge documentation: scope classifier, agentd and tenant-isolation statements to the recorded contract boundaries and tests.
