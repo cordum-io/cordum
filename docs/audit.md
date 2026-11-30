@@ -218,10 +218,11 @@ sentinel), which describes the workload the job runs as. The two are resolved
 independently: a key-authenticated submit on behalf of an `unlinked` agent still
 records a precise actor identity.
 
-**Raw keys are never written.** No audit event, `extra` value, or log line ever
-contains a raw API key — only the principal id, the stable key id, the key name,
-or a truncated `sha256(key)[:12]` fingerprint. This is enforced by a test that
-serializes a key-derived event and asserts the raw key is absent.
+**API-key actor identity.** Gateway audit identity uses the principal id,
+stable key id, key name, or a truncated `sha256(key)[:12]` fingerprint.
+`TestAuditEntryToSIEM_NeverLeaksRawKey` checks a key-derived event; this
+supports the actor-identity behavior, not an assurance about every audit
+value or log line ([CLM-068, supported](contract/claims.yaml)).
 
 ## 4. HTTP Request Audit
 
@@ -279,7 +280,7 @@ The response envelope is `{ items[], next_cursor, returned }`; an empty
 Each `items[]` entry preserves the machine SIEM fields (`event_type`,
 `agent_id`, `agent_name`, `decision`, `matched_rule`, `reason`, `seq`,
 `event_hash`, `prev_hash`, `extra`, …) and ADDS the following deterministic,
-secret-scrubbed attribution fields so a human can read the row without
+attribution fields so a human can read the row without
 reconstructing it client-side:
 
 | Field | Meaning |
@@ -290,13 +291,13 @@ reconstructing it client-side:
 | `resource_label` | Target of the action |
 | `category` | `governance` or `routine` |
 | `agent_product`, `session_id`, `execution_id`, `resource_id` | Investigation pivots |
-| `input_preview` / `output_preview` | Bounded, redacted previews — present ONLY when a producer explicitly supplied them; never raw prompts or tool payloads |
-| `trace_id` / `artifact_id` | Safe pointers to redacted evidence/traces (hashes, not content) |
+| `input_preview` / `output_preview` | Preview fields present when supplied by a producer; producers are responsible for redaction |
+| `trace_id` / `artifact_id` | Producer-supplied evidence/trace identifiers |
 
-All label/preview values are derived from a hard-coded allowlist of
-classifier-produced descriptor keys and are bounded + secret-scrubbed; the
-response never iterates the raw `extra` map into prose, so it cannot leak API
-keys, tokens, or raw payloads. **Agent-name resolution is authenticated-first**:
+Summary fields select descriptor keys from a hard-coded allowlist rather
+than iterating the raw `extra` map into prose. This limits field selection;
+it does not qualify every producer-supplied value as secret-free
+([CLM-068, supported](contract/claims.yaml)). **Agent-name resolution is authenticated-first**:
 an authenticated Agent Identity name always wins over a self-reported CAP/Edge
 display label, and an Edge `principal_display_name` / `agent_name` supplied on
 session create is accepted only as a sanitized label (principal identity stays
