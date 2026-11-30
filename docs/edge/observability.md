@@ -275,7 +275,7 @@ keys (e.g. `agent.product`) are never copied, and `actionExtra` never ranges ove
 | `target_class` | `path.class` | `secret`, `source_code`, `file`, `unknown` |
 | `target_sensitive_area` | `path.sensitive_area` | `auth` |
 | `target_traversal` | `path.traversal` | `true` |
-| `command_class` | `command.class` | `destructive`, `deploy`, `network`, `dependency_change`, `safe`, `unknown` |
+| `command_class` | `command.class` | `destructive`, `deploy`, `network`, `dependency_change`, `arbitrary_code`, `safe`, `unknown` |
 | `command_family` | `command.family` | e.g. `filesystem_delete`, `git_push`, `network_egress`, `install` |
 | `mcp_server` / `mcp_tool` / `mcp_action` | `mcp.server` / `mcp.tool` / `mcp.action` | classifier `safeLabelValue` (secret-redacted, bounded) |
 | `runtime_event` | `runtime.event` | `process.exec`, `file.read`, `file.write`, `network.connect`, `dns.query` |

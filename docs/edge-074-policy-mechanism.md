@@ -23,7 +23,7 @@ A "no" is only complete when it is enforced where it **cannot be expressed**, no
 
 - **Determinism ≠ completeness.** The current classifier is already a deterministic pure function (sorted tags, no rand/time/map-order). But a deterministic classifier that doesn't tag `cat .env` deterministically *allows* it. Determinism buys "no random escape"; default-deny buys "no unforeseen escape"; capability mediation buys "no escape." You need all three.
 - **Fail-closed is a degraded-case tradeoff, not a mechanism for a specific "no".** Relying on it means the policy engine being up is load-bearing for safety. Push the guarantee to the resource and the engine's fail mode becomes low-stakes/tunable.
-- **Denylist vs allowlist.** The demo runs `default_decision: allow` (why `.env` slipped); production runs `default_decision: deny` + a narrow safe allowlist. Only the latter is a security posture.
+- **Denylist vs approval.** The demo uses `default_decision: allow`; the production template uses `default_decision: deny` with no allow rule and requires approval for test and build commands. The template is not loaded by `pack.yaml`, and neither classification nor approval confines an allowed command.
 
 ## Tasks
 

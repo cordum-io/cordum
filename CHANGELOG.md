@@ -322,6 +322,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Documentation
 
+- Edge docs: the policy mapping, pack README, observability reference, and policy-mechanism plan now describe build and test commands as `command.class=arbitrary_code`, allowed by the demo policy and approval-gated in the production template, not confined by the label (task-c059e469).
+
 - Docs: clarify async output quarantine's first-release limit and the snapshot binding required to repair an approved job (task-2af674a9).
 
 - Pack policy snapshots: correct `docs/pack.md` to describe install-order changes
