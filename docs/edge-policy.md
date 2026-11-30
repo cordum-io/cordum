@@ -21,8 +21,8 @@ AgentActionEvent` evidence records.
 
 | Action type | Capability | Risk tags | Key labels | Policy behavior in demo fragment |
 |---|---:|---|---|---|
-| Bash `npm test`, `npm run test`, `go test`, `pytest`, `vitest` | `exec.shell` | `exec`, `test` | `hook.tool_name=Bash`, `command.class=safe`, `command.family=test` | Allow via `claude-code.allow-safe-build-test` |
-| Bash `npm run build`, `go build`, `make build` | `exec.shell` | `exec`, `build` | `hook.tool_name=Bash`, `command.class=safe`, `command.family=build` | Allow via `claude-code.allow-safe-build-test` |
+| Bash `npm test`, `npm run test`, `go test`, `pytest`, `vitest` | `exec.shell` | `exec`, `test` | `hook.tool_name=Bash`, `command.class=arbitrary_code`, `command.family=test` | Allow via `claude-code.allow-safe-build-test` |
+| Bash `npm run build`, `go build`, `make build` | `exec.shell` | `exec`, `build` | `hook.tool_name=Bash`, `command.class=arbitrary_code`, `command.family=build` | Allow via `claude-code.allow-safe-build-test` |
 | Bash recursive delete such as `rm -rf` | `exec.shell` | `destructive`, `exec`, `filesystem` | `command.class=destructive`, `command.family=filesystem_delete` | Deny via `claude-code.deny-destructive-shell` |
 | Claude `Read` of `.env`, keys, tokens, credentials | `file.read` | `filesystem`, `read`, `secrets` | `hook.tool_name=Read`, `path.class=secret` | Deny via `claude-code.deny-secret-reads` |
 | Claude `Edit`/`Write`/`MultiEdit` source file | `file.write` | `filesystem`, `source_code`, `write` | `hook.tool_name=Edit`, `path.class=source_code` | Require approval via `claude-code.require-approval-for-edits` |
@@ -71,13 +71,13 @@ transcripts, or tool results in fixtures or docs.
 
 - `examples/cordum-edge-pack/overlays/policy.fragment.yaml` is demo-oriented:
   it denies secret reads and destructive shell commands, requires approval for
-  file edits, git push, and generic network egress, and allows safe local
-  tests/builds.
+  file edits, git push, and generic network egress, and allows local tests/builds
+  labelled `command.class=arbitrary_code`; the label does not confine them once allowed.
 - `examples/cordum-edge-pack/overlays/policy.production.fragment.yaml` is
-  narrower: it keeps deny-by-default behavior for secrets, destructive shell,
-  and unknown high-risk actions; requires approval for source-code edits, git
-  push, and generic network egress; and allows safe local tests/builds with
-  explicit constraints.
+  a template, not loaded by `pack.yaml`: it denies secrets, destructive shell,
+  and unknown high-risk actions, and requires approval for source-code edits, git
+  push, generic network egress, and local tests/builds; the latter use
+  `claude-code.require-approval-for-build-test` with `command.class=arbitrary_code`.
 
 The production-oriented fragment is not a complete enterprise enforcement
 boundary. Managed Claude settings, `cordum-agentd`, short-lived tokens,

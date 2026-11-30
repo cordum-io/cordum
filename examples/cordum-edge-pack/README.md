@@ -13,8 +13,8 @@ The `pack.yaml` manifest is intentionally policy-only: it does not define pools,
 
 ## Fragments
 
-- `overlays/policy.fragment.yaml` is demo-oriented. It denies secret reads and destructive shell commands, requires approval for file edits, git push, and generic network egress, and allows safe local tests/builds.
-- `overlays/policy.production.fragment.yaml` is narrower and production-oriented. It keeps deny-by-default behavior for secrets, destructive shell, and unknown high-risk actions; allows safe tests/builds with constraints; and requires approval only for source-code edits, git push, and generic network egress categories that the classifier labels as high impact.
+- `overlays/policy.fragment.yaml` is demo-oriented. It denies secret reads and destructive shell commands, requires approval for file edits, git push, and generic network egress, and allows local tests/builds labelled `command.class=arbitrary_code`. The label does not confine what they run once allowed.
+- `overlays/policy.production.fragment.yaml` is a production-oriented template, not loaded by `pack.yaml`. It uses `default_decision: deny` with no allow rule, denies secrets, destructive shell, and unknown high-risk actions, and requires approval for source-code edits, git push, generic network egress, and local tests/builds. The latter match `command.class=arbitrary_code` via `claude-code.require-approval-for-build-test`.
 
 ## Enterprise boundary
 
