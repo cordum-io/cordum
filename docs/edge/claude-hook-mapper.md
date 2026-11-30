@@ -153,11 +153,17 @@ or no-op behavior.
 
 | Edge decision | Claude output |
 | --- | --- |
-| `ALLOW` | `hookSpecificOutput.permissionDecision="allow"` with a redacted reason. |
+| `ALLOW` | `hookSpecificOutput.permissionDecision="allow"` with a redacted reason; `deny` instead if it carries a policy constraint kind (below the table). |
 | `DENY` | `permissionDecision="deny"` with a redacted reason shown to Claude. |
 | `THROTTLE` | `permissionDecision="deny"` with retry/throttle guidance. |
 | `REQUIRE_APPROVAL` | Immediate `permissionDecision="deny"` with `approval_ref` and "approve then retry the tool call" guidance. |
-| `CONSTRAIN` | `permissionDecision="allow"` plus safe `updatedInput`; missing `updatedInput` falls back to deny. |
+| `CONSTRAIN` | `permissionDecision="allow"` plus safe `updatedInput`; missing `updatedInput` falls back to deny. With a policy constraint kind it maps to `deny` instead (below the table). |
+
+An `ALLOW` or `CONSTRAIN` that carries a policy constraint kind (`budgets`, `sandbox`,
+`toolchain`, `diff` or `redactionLevel`, or an unknown kind) maps to
+`permissionDecision="deny"` with a reason naming the kinds and no `updatedInput`,
+because the hook applies none of them
+(`TestMapEdgeDecisionToHookOutputConstrainUnenforceableKindBlocks`).
 
 Approval example:
 
@@ -174,8 +180,11 @@ Approval example:
 ### UserPromptSubmit
 
 `DENY`, `REQUIRE_APPROVAL`, and `THROTTLE` map to top-level
-`decision="block"` with a redacted reason. `ALLOW` and `CONSTRAIN` produce
-empty output unless there is safe `additionalContext`; prompts are not rewritten.
+`decision="block"` with a redacted reason. A `CONSTRAIN` that carries a policy
+constraint kind also maps to `decision="block"` with the reason naming the kinds
+(`TestMapEdgeDecisionToHookOutputConstrainUnenforceableKindBlocks`). Otherwise `ALLOW` and
+`CONSTRAIN` produce empty output unless there is safe `additionalContext`; prompts are
+not rewritten.
 
 ### PostToolUse and PostToolUseFailure
 
