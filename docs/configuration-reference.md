@@ -88,16 +88,13 @@ Cost control and attribution settings.
 
 ### rate_limits
 
-System-level budget rate limits enforced by the scheduler. These are independent from gateway-level API rate limiting (`API_RATE_LIMIT_RPS` env var), which is enforced by the api-gateway middleware before requests reach the scheduler.
+The `rate_limits` section of shipped `config/system.yaml` contains the concurrency and queue settings below, read by gateway admission helpers. It is separate from gateway HTTP request-rate limiting (`API_RATE_LIMIT_RPS` / `API_RATE_LIMIT_BURST`; [CLM-056, supported mechanism](contract/claims.yaml)).
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `requests_per_minute` | int | `120000` | Sustained throughput limit (2000 req/sec) |
-| `requests_per_hour` | int | `7200000` | Hourly throughput limit |
-| `burst_size` | int | `4000` | Token bucket burst — peak spike capacity before throttling |
-| `concurrent_jobs` | int | `10000` | Max concurrent jobs across all tenants |
-| `concurrent_workflows` | int | `5` | Max concurrent workflows |
-| `queue_size` | int | `5000` | Max pending queue depth |
+| `concurrent_jobs` | int | `10000` | Active-job setting used with `queue_size` by gateway admission |
+| `concurrent_workflows` | int | `5` | Gateway workflow-run concurrency setting |
+| `queue_size` | int | `5000` | Additional capacity included in the gateway's active-job limit |
 
 ### retry
 
