@@ -111,11 +111,43 @@ openssl rand -hex 32
 export CORDUM_AUDIT_HMAC_KEY="<hex-encoded-key>"
 ```
 
-When not set, HMAC is disabled and the chain operates with SHA-256 only.
+When not set, the process neither signs nor checks HMAC tags, and a chain
+that has not activated HMAC (see below) operates with SHA-256 linkage only.
 In production (`CORDUM_ENV=production`), the gateway refuses to boot in
 this state unless `CORDUM_AUDIT_HMAC_OPTIONAL=true` is set as an explicit
 escape hatch (which logs a loud warning and weakens ProvenanceGate's
-`audit_chain_compromised` defense).
+`audit_chain_compromised` defense). Removing the key does not return an
+activated chain to SHA-256 only.
+
+### HMAC Activation
+
+A tenant chain activates HMAC at its first signed append. Before that event
+is appended, the Chainer records its sequence in the Redis hash
+`audit:chain-meta:hmac-activation`, one field per tenant stream key, written
+once. From that sequence on, every event must carry a valid HMAC tag:
+
+- An unsigned event at or after activation is an `hmac_missing` gap, and
+  verification reports `compromised`.
+- Events before activation are unauthenticated history. They are counted in
+  `unauthenticated_events` (and in `hmac_skipped` when a key is supplied)
+  and are not failures.
+- Verifying activated history without the key reports `partial` with an
+  `hmac_unverified` gap, which approval action gates treat as compromised.
+
+Once `CORDUM_AUDIT_HMAC_KEY` is set, keep it configured on every audit
+writer. The activation key sits outside `audit:chain:*`. A writer with an
+HMAC key needs write access to it, and an HMAC-keyed append fails closed
+when the marker cannot be written. `VerifyChain` reads it, so every verifier
+needs read access. In Cordum the gateway is both the writer and the
+verifier; see [Redis security](redis-security.md).
+
+Evidence: `TestChainSigningRequiresEveryLaterHMAC`
+(`core/audit/chain_unsigned_after_activation_test.go`),
+`TestHMACActivationMarker`, `TestHMACActivationVerification`,
+`TestHMACActivationWriteFailurePreventsAppend` and
+`TestHMACActivationInvalidMarkerFailsClosed` in `core/audit`, and
+`TestAuditVerifyHMACActivation` and `TestAuditApprovalHMACActivation` in
+`core/controlplane/gateway`.
 
 ### Key Rotation
 
@@ -125,8 +157,11 @@ HMAC key rotation is a two-phase process:
    and restart them. New events are signed with the new key.
 
 2. **Understand verification semantics during rotation**:
-   - **Events with no `hmac` tag** (pre-HMAC era): reported as `hmac_skipped`
-     — these are not treated as failures.
+   - **Events with no `hmac` tag**: before the chain's HMAC activation
+     (pre-HMAC era), reported as `hmac_skipped` and counted in
+     `unauthenticated_events`; these are not failures. At or after
+     activation, each one is also an `hmac_missing` gap and verification
+     reports `compromised`.
    - **Events signed with the old key**: when verified with the new key, they
      will show `hmac_mismatch` — this is expected during rotation. Operators
      should note the `first_seq` / `last_seq` boundary where the key changed.
@@ -159,18 +194,31 @@ Optional parameters:
   "retention_boundary_seq": 1,
   "first_seq": 1,
   "last_seq": 150,
-  "hmac_verified": 150,
-  "hmac_skipped": 0
+  "hmac_verified": 130,
+  "hmac_skipped": 20,
+  "hmac_activated_seq": 21,
+  "unauthenticated_events": 20,
+  "integrity": "authenticated"
 }
 ```
+
+`hmac_activated_seq` is the first sequence that must carry an HMAC tag (`0`
+when the chain has not activated). `unauthenticated_events` counts events in
+the range before activation. `integrity` is `authenticated` only when the
+status is `ok`, a key was supplied, and the range includes activated events.
+Otherwise it is `hash_chain_only`, which is not signature evidence.
 
 ### Status Values
 
 | Status | Meaning |
 |---|---|
-| `ok` | Every event verified (hash + linkage + HMAC) |
-| `compromised` | At least one event failed verification |
-| `partial` | Gaps exist but are all `retention_trimmed` (expected) |
+| `ok` | Hash and linkage verified for every event in the range, and every HMAC tag checked when a key is supplied; `integrity` says whether the activated portion was authenticated |
+| `compromised` | At least one event failed verification, including an `hmac_mismatch` or `hmac_missing` gap |
+| `partial` | Verification could not conclude: every gap is `retention_trimmed`, the predecessor of a mid-chain window could not be linkage-checked, or activated history was read without the HMAC key (`hmac_unverified`); the verify endpoint also reports `partial` when HMAC-tagged events are read without a key |
+
+Approval action gates treat a result with any `hmac_unverified` gap, or with
+HMAC-tagged events read without a key, as compromised
+(`core/controlplane/gateway/actiongate_chain_verifier.go`).
 
 ### Gap Types
 
@@ -180,6 +228,8 @@ Optional parameters:
 | `out_of_order` | Seq appeared before its predecessor |
 | `hash_mismatch` | Event hash or prev_hash linkage failed |
 | `hmac_mismatch` | HMAC-SHA256 tag verification failed |
+| `hmac_missing` | Event at or after HMAC activation carries no tag (status `compromised`) |
+| `hmac_unverified` | Activated history read without the HMAC key, reported once at the first activated seq in range (status `partial`) |
 | `retention_trimmed` | Expected gap due to log retention policy |
 
 ### Edge approval provenance

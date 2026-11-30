@@ -69,17 +69,17 @@ Representative response:
 }
 ```
 
-Important fields:
+Important fields (`hmac_activated_seq`, `unauthenticated_events` and `integrity` are described in [`docs/audit-chain.md`](../audit-chain.md#verify-result)):
 
 | Field | Meaning |
 |-------|---------|
-| `status` | `ok`, `partial`, or `compromised` |
+| `status` | `ok`, `partial`, or `compromised`; `partial` also covers activated history read without the HMAC key |
 | `total_events` | Events scanned in the requested window |
 | `verified_events` | Events that verified cleanly |
 | `first_seq` / `last_seq` | Sequence range actually observed |
 | `retention_boundary_seq` | Lowest sequence still present in the stream |
 | `retention_window_hours` | Effective retention policy window |
-| `gaps` | Missing / hash-mismatch / out-of-order findings |
+| `gaps` | Missing / hash-mismatch / out-of-order findings, plus `hmac_mismatch`, `hmac_missing` and `hmac_unverified` |
 
 The endpoint never returns raw event bodies. It is an integrity-report
 surface, not an audit-event export surface.
@@ -153,11 +153,11 @@ refresh interval is the canonical recurring check cadence.
 
 - A tenant with no recent events can still return `status=ok` if the audit
   chainer is installed.
-- `status=partial` means the chain is explainable only by a
-  retention-trimmed prefix; investigate, but it is not automatically a
-  compromise.
-- Any `hash_mismatch`, `missing`, or `out_of_order` gap is a compliance
-  stop-condition.
+- `status=partial` means verification could not conclude: a retention-trimmed
+  prefix, an unchecked mid-chain predecessor, or a gateway without the HMAC
+  key (`hmac_unverified`); approval action gates treat the last as compromised.
+- Any `hash_mismatch`, `missing`, `out_of_order`, `hmac_mismatch` or
+  `hmac_missing` gap is a compliance stop-condition.
 
 ## See also
 
