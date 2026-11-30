@@ -6,6 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- `core/execgrant` OpenTrustFile loads executor grant trust from one operator file and publishes reloads atomically; no service uses it yet, and it performs no key custody, revocation or epoch checks.
 - `core/execgrant` Verify authenticates signed grants against the executor's context; no service calls it yet, and revocation, authority epochs, usage counts and operator ceilings are not checked.
 - Typed `core/k8sapply` v1 proposal validation and canonical grant-action parameters; executes nothing and is not yet used by any service.
 
