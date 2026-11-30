@@ -1215,8 +1215,8 @@ Interpretation:
 | Field | Meaning |
 |-------|---------|
 | `approval_status=pending` + `approval_actionability=actionable` | Normal active approval |
-| `approval_status=approved` + job still `APPROVAL_REQUIRED` | Legacy partial approval; `repair_approved_resolution` re-queues the job only while its approval snapshot binds and neither the request nor the policy snapshot is stale (see below) |
-| `approval_status=rejected` + job still `APPROVAL_REQUIRED` | Legacy partial rejection; `repair_rejected_resolution` moves the job to `DENIED` and sends it to the DLQ |
+| `approval_status=approved` + job still `APPROVAL_REQUIRED` | Legacy partial approval; `apply_approved_resolution` re-queues the job only while its approval snapshot binds and neither the request nor the policy snapshot is stale (see below) |
+| `approval_status=rejected` + job still `APPROVAL_REQUIRED` | Legacy partial rejection; `apply_rejected_resolution` moves the job to `DENIED` and sends it to the DLQ |
 | `approval_status=invalidated` | The request, workflow run or policy changed while the job waited. The job is `DENIED` and was not dispatched; resubmit it if it should still run |
 | `approval_status=repaired` | Operator or reconciler repaired an inconsistent record |
 
@@ -1261,7 +1261,7 @@ curl -sS --cacert ./certs/ca/ca.crt -X POST "https://localhost:8081/api/v1/appro
 
 Common dry-run `plan.kind` values:
 
-- `repair_approved_resolution` / `repair_rejected_resolution` — legacy partial approval
+- `apply_approved_resolution` / `apply_rejected_resolution` — legacy partial approval
 - `invalidate_terminal_run` — workflow already ended
 - `invalidate_stale_snapshot` — policy snapshot drifted
 - `invalidate_stale_request` — job payload/hash drifted
