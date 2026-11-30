@@ -237,14 +237,14 @@ Built-in scanner implementations currently live in `core/controlplane/safetykern
 | `code_injection` / `injection` | Injection and exploit fragments | SQL (`union select`, `drop table`), shell (`rm -rf`, `curl|sh`), prompt injection phrases | `high`, `medium` |
 | `max_output_bytes` rule match | Oversized output | metadata size threshold | policy-defined |
 
-### 6.1 Scan-size limit and truncation fail-mode
+### 6.1 Scan-size limit, finding limits and fail-closed escalation
 
-Safety Kernel scans at most 2 MiB of output content per evaluation (`maxOutputScanBytes`). This keeps regex and scanner work bounded, but it also means content beyond the cap is not inspected.
+Safety Kernel scans at most 2 MiB of output content per evaluation (`maxOutputScanBytes`). This keeps regex and scanner work bounded, but it also means content beyond the cap is not inspected. Each scan also reports at most 10 findings per pattern and 32 per scanner (also 32 when scanners are combined); a scan that drops matches at these limits reports itself as saturated and adds a high-severity `scan_saturated` finding, and the metric `cordum_safety_scan_saturated_total{scanner}` counts it (`TestScanSaturation`, `TestScanWithScannersCombinedCap`, `TestScanSaturationAcrossPatterns` in `core/controlplane/safetykernel/scan_saturation_test.go`).
 
 When secret/PII/injection-class scanners are enabled, truncated output now fails closed:
 
 - oversized output with no scanner hit in the scanned head is `QUARANTINE` instead of `ALLOW`
-- `REDACT` decisions on truncated output escalate to `QUARANTINE` because redaction only covers the scanned head, not the unscanned tail
+- `REDACT` decisions on truncated output escalate to `QUARANTINE` because redaction only covers the scanned head, not the unscanned tail; a saturated `redact` rule, for any scanner or pattern, also returns `QUARANTINE` so no partly redacted output is released, while `allow`, `deny` and `quarantine` rules keep their decision (`TestOutputSaturationEscalatesRedact`)
 - the response includes a high-severity `content_truncated` finding from `size_check`
 
 Outputs governed only by non-sensitive rules, such as keyword/topic rules without secret, PII, or injection scanners, keep the previous partial-scan behavior.

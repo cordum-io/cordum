@@ -322,6 +322,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Documentation
 
+- Docs: `docs/output-policy.md` §6.1 now states the scan finding limits, the `scan_saturated` finding, that a saturated `redact` output rule returns `quarantine`, and the `cordum_safety_scan_saturated_total` metric, naming the tests that cover each (task-30dbb548).
+
 - Docs: clarify async output quarantine's first-release limit and the snapshot binding required to repair an approved job (task-2af674a9).
 
 - Pack policy snapshots: correct `docs/pack.md` to describe install-order changes
