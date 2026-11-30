@@ -6,12 +6,12 @@ Recommendations for optimizing Cordum gateway throughput in production deploymen
 
 ## Rate Limiter
 
-The gateway rate limiter uses a **single Redis Lua script** per request (atomic INCR + conditional EXPIRE in a 1-second sliding window). This is already optimal — no WATCH/MULTI serialization.
+The Redis-backed gateway rate limiter uses a **single Lua script** per request (atomic INCR + conditional EXPIRE in a fixed one-second bucket), comparing the count with the burst setting. See [CLM-056, supported mechanism](contract/claims.yaml).
 
 **Tuning:**
-- `API_RATE_LIMIT_RPS` — requests per second per API key (default: 30, raised by license tier)
-- `API_RATE_LIMIT_BURST` — burst capacity (default: 50)
-- Use `REDIS_RATE_LIMIT=false` to fall back to in-memory token bucket (lower latency, not distributed)
+- `API_RATE_LIMIT_RPS` — license-derived RPS setting; the HTTP limiter uses client IP, not a per-key quota
+- `API_RATE_LIMIT_BURST` — defaults to twice the license-derived RPS; Redis-backed settings are capped by resolved entitlements
+- Use `REDIS_RATE_LIMIT=false` to select a per-process in-memory token bucket; relative latency is not measured here
 
 ## Status Endpoint Cache
 
@@ -54,12 +54,12 @@ The gateway uses a single `redis.Client` per store (job store, user store, key s
 ## Scaling Horizontally
 
 When adding gateway replicas:
-- Rate limiting is distributed via Redis — all replicas share the same counters
+- With Redis rate limiting enabled, replicas using the same Redis share counters
 - Status cache is per-replica (not shared) — each replica caches independently
 - Worker snapshots are read from a shared Redis key written by the scheduler
 - WebSocket connections are per-replica — clients reconnect on pod restarts
 
-**Expected scaling:** Near-linear up to the point where Redis becomes the bottleneck. With a dedicated Redis instance, 5 replicas should achieve 2000-3000 req/s aggregate at typical API workloads.
+**Scaling measurements:** Aggregate throughput and scaling efficiency for the current release are not measured here. Size replicas using measurements from your workload and deployment; no near-linear scaling or requests-per-second commitment is made.
 
 ## Profiling
 
@@ -82,8 +82,8 @@ go tool pprof http://localhost:6060/debug/pprof/heap
 | Setting | Default | Recommended |
 |---------|---------|-------------|
 | `GOMAXPROCS` | auto (host CPUs) | Match CPU limit |
-| `API_RATE_LIMIT_RPS` | 30 | Tier limit or higher |
-| `API_RATE_LIMIT_BURST` | 50 | Tier limit or higher |
+| `API_RATE_LIMIT_RPS` | License-derived | Set within resolved entitlements |
+| `API_RATE_LIMIT_BURST` | Twice the license-derived RPS | Set within resolved entitlements |
 | `REDIS_RATE_LIMIT` | true (Redis) | true for distributed |
 | Gateway replicas | 1 | 3-5 for production |
 | Redis `maxclients` | 10000 | Monitor connected_clients |

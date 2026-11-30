@@ -665,6 +665,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- Ops documentation: scope configuration, deployment, performance and audit statements to their recorded evidence.
+
 - Edge documentation: scope classifier, agentd and tenant-isolation statements to the recorded contract boundaries and tests.
 
 - JetStream streams take `NATS_JS_MAX_AGE` at bus start. When `CORDUM_SYS` or

@@ -88,16 +88,13 @@ Cost control and attribution settings.
 
 ### rate_limits
 
-System-level budget rate limits enforced by the scheduler. These are independent from gateway-level API rate limiting (`API_RATE_LIMIT_RPS` env var), which is enforced by the api-gateway middleware before requests reach the scheduler.
+The `rate_limits` section of shipped `config/system.yaml` contains the concurrency and queue settings below, read by gateway admission helpers. It is separate from gateway HTTP request-rate limiting (`API_RATE_LIMIT_RPS` / `API_RATE_LIMIT_BURST`; [CLM-056, supported mechanism](contract/claims.yaml)).
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `requests_per_minute` | int | `120000` | Sustained throughput limit (2000 req/sec) |
-| `requests_per_hour` | int | `7200000` | Hourly throughput limit |
-| `burst_size` | int | `4000` | Token bucket burst — peak spike capacity before throttling |
-| `concurrent_jobs` | int | `10000` | Max concurrent jobs across all tenants |
-| `concurrent_workflows` | int | `5` | Max concurrent workflows |
-| `queue_size` | int | `5000` | Max pending queue depth |
+| `concurrent_jobs` | int | `10000` | Active-job setting used with `queue_size` by gateway admission |
+| `concurrent_workflows` | int | `5` | Gateway workflow-run concurrency setting |
+| `queue_size` | int | `5000` | Additional capacity included in the gateway's active-job limit |
 
 ### retry
 
@@ -562,10 +559,10 @@ rules:
 
 ### Default Decision
 
-The `default_decision` field at the top of `safety.yaml` controls what happens when no input rule matches a job. The production default is `deny` (fail-closed), meaning unmatched jobs are rejected. To whitelist specific topics, add `decision: allow` rules.
+The `default_decision` field at the top of `safety.yaml` selects the decision when no input rule matches a job. The shipped `config/safety.yaml` sets it to `deny` when loaded by the Safety Kernel ([CLM-014, supported configuration](contract/claims.yaml)). To allow specific topics in that policy, add `decision: allow` rules.
 
 ```yaml
-# Fail-closed: unmatched jobs are denied
+# Shipped policy's decision for unmatched jobs
 default_decision: deny
 ```
 
@@ -737,7 +734,7 @@ signed URLs, IDs, or token values. See [edge-observability.md](edge-observabilit
 | `CORDUM_LICENSE_PUBLIC_KEY` | embedded | Base64-encoded Ed25519 public key for signature verification |
 | `CORDUM_LICENSE_PUBLIC_KEY_PATH` | — | Path to public key file (alternative to inline) |
 
-No license = Community tier (3 workers, 3 concurrent jobs, 500 RPS, 7-day audit retention). Invalid or expired licenses degrade to Community — Cordum never crashes or blocks startup due to licensing.
+Without a valid license, entitlement resolution uses the Community defaults: 3 workers, 3 concurrent jobs, 500 RPS and 7-day audit retention. Loading or verification errors also select Community entitlements. These are configured limits, not a startup or deployment-wide enforcement guarantee ([CLM-025, supported](contract/claims.yaml)).
 
 ### Telemetry
 
@@ -882,11 +879,13 @@ Read by the gateway's built-in MCP server (`/mcp/*`). The standalone
 <!-- docscheck: env -->
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `API_RATE_LIMIT_RPS` | `30` | Per-tenant rate limit (requests/sec) |
-| `API_RATE_LIMIT_BURST` | `50` | Per-tenant burst size |
+| `API_RATE_LIMIT_RPS` | License-derived | Gateway API limiter RPS setting; see the limiter behavior below |
+| `API_RATE_LIMIT_BURST` | Twice the license-derived RPS | Gateway API limiter burst setting |
 | `API_PUBLIC_RATE_LIMIT_RPS` | `20` | Public (unauthenticated) rate limit |
 | `API_PUBLIC_RATE_LIMIT_BURST` | `40` | Public burst size |
-| `REDIS_RATE_LIMIT` | `true` | Enable Redis-backed distributed rate limiting. When `true`, rate limits are enforced globally across all gateway replicas via Redis sliding-window counters (key format: `cordum:rl:{key}:{unix_second}`). When `false`, the gateway uses per-process in-memory token buckets (effective limit = N × configured limit with N replicas). While Redis is unreachable, the Redis-backed limiter denies requests (measured at the limiter only; see the [failure and partition behavior contract](contract/failure-behavior.md)). |
+| `REDIS_RATE_LIMIT` | `true` | Enable Redis-backed counters shared by gateway replicas using the same Redis. Counters use fixed one-second buckets (key format: `cordum:rl:{key}:{unix_second}`), compared with the configured burst. When `false`, the gateway uses per-process in-memory token buckets. While Redis is unreachable, the Redis-backed limiter denies requests (measured at the limiter only; see the [failure and partition behavior contract](contract/failure-behavior.md)). |
+
+The HTTP limiter runs before authentication and uses the client IP for these requests. Redis-backed settings are capped by resolved entitlements; the in-memory limiter uses the RPS setting for token refill and the burst setting for capacity. See [CLM-056, supported limiter mechanism](contract/claims.yaml); this is not a per-tenant quota guarantee.
 
 > **Horizontal scaling note**: With multiple gateway replicas, Redis-backed rate
 > limiting (`REDIS_RATE_LIMIT=true`) is strongly recommended. Without it, each
