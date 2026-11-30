@@ -4789,6 +4789,54 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+  /api/v1/policy/changes/{id}/approve:
+    post:
+      operationId: approvePolicyChange
+      summary: Approve and activate a pending policy change
+      description: >
+        Activates a policy change that is pending approval. The approver must
+        hold policy.approve and must not share the author's principal or API
+        key. The approval is recorded in the policy audit log before the change
+        activates.
+      tags:
+      - Policy
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Pending change ID returned when the change was proposed.
+        schema: {type: string}
+      - $ref: '#/components/parameters/TenantID'
+      responses:
+        '200':
+          description: Change approved and active
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PolicyChangeActivated'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: >
+            Missing policy.approve, or `self_approval_denied`: the approver is
+            the author or has no identity. The change stays pending.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: >
+            `policy_change_not_pending`: the change is not pending approval, or
+            `POLICY_VERSION_CONFLICT`: the policy changed after the change was
+            proposed. Nothing is applied.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
   /api/v1/policy/audit:
     get:
       operationId: getPolicyAudit
@@ -13164,6 +13212,21 @@ components:
           items:
             $ref: '#/components/schemas/SafetyDecision'
           nullable: true
+    PolicyChangeActivated:
+      type: object
+      required: [status, change_id, snapshot_before, snapshot_after]
+      properties:
+        status:
+          type: string
+          enum: [activated]
+        change_id:
+          type: string
+        snapshot_before:
+          type: string
+          description: Snapshot of the bundles the change replaced; empty when there were none.
+        snapshot_after:
+          type: string
+          description: Snapshot of the activated bundles; empty when there are none.
     PolicySnapshot:
       type: object
       properties:
