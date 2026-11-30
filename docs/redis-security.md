@@ -4,7 +4,7 @@ Cordum uses Redis for job state, workflow runs, config, locks, rate limiting, an
 
 ## TLS
 
-All Redis connections use TLS (rediss:// scheme). Mutual TLS is enforced in production:
+The shipped Compose configurations use TLS (`rediss://`) for Redis. The release Compose configuration also sets `--tls-auth-clients yes`; client-certificate requirements in other deployments depend on their Redis server configuration. This is configuration evidence, not qualification of every deployment ([CLM-003, supported](contract/claims.yaml)). The certificate paths below describe the release Compose layout:
 
 - **Server certificates**: Mounted at `/etc/cordum/tls/server/`
 - **Client certificates**: Mounted at `/etc/cordum/tls/client/`
@@ -86,9 +86,9 @@ Redis ACL restricts each service to its required key patterns and commands.
 ## Verifying Configuration
 
 ```bash
-# Check mutual TLS is enforced (should fail without client cert):
+# For a server configured with --tls-auth-clients yes, check without a client cert:
 redis-cli --tls --cacert ca.crt -a "$REDIS_PASSWORD" ping
-# Expected: Error (no client cert)
+# Expected with that configuration: Error (no client cert)
 
 # Check with client cert (should succeed):
 redis-cli --tls --cacert ca.crt --cert client.crt --key client.key -a "$REDIS_PASSWORD" ping
