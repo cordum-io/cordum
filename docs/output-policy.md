@@ -44,8 +44,14 @@ Operational characteristics from current scheduler code:
 - async checks run in the background and do not block the result; when the
   async check itself fails they quarantine by default (see 3.2)
 - an async `REDACT` is recorded on the output safety record but does not
-  replace the result, which stays readable; rely on `QUARANTINE` for content
-  that must not be released after the sync check passes it
+  replace the result, which stays readable
+- an async `QUARANTINE` runs after the job is `SUCCEEDED` and its result is
+  already readable; it moves the job to `OUTPUT_QUARANTINED` retroactively
+  and does not prevent the first release
+- the sync metadata check carries no result content (`includeContent=false`);
+  a sync `QUARANTINE` or `DENY` prevents `SUCCEEDED`, while a sync `REDACT`
+  replaces the result pointer with the redacted pointer (or quarantines if
+  no redacted pointer is available)
 - output safety record is persisted for API/dashboard retrieval
 
 ## 3. Enabling Output Scanning
