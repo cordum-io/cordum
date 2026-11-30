@@ -74,16 +74,16 @@ Every job progresses through a well-defined set of states. Terminal states are
 - **Max scheduling retries**: After 50 failed dispatch attempts (exponential
   backoff 1s–30s), the job moves to `FAILED` and is emitted to the DLQ.
 - **Approval flow**: `REQUIRE_APPROVAL` → job waits in `APPROVAL_REQUIRED`.
-  When a human approves it, the job re-enters the normal dispatch flow and
-  skips the policy check. The `approval_granted` label only tells the
-  scheduler to look: the stored approval record must hold an `approve`
-  decision and an approver, the request must still hash to the job hash
-  pinned when approval was requested, and (outside workflow gates) the
-  `approval_snapshot` label must match the stored policy snapshot. The
-  gateway drops client-supplied `approval_*` labels at submit. A failed
-  dispatch (no workers, a publish error) keeps the approval: while those
-  checks hold, each retry skips the policy check again instead of going back
-  to `APPROVAL_REQUIRED`.
+  After approval, dispatch asks for a fresh Safety Kernel decision. The
+  `approval_granted` label only tells the scheduler to look: the approval
+  record must hold an `approve` decision and an approver, the request must hash
+  to the pinned job hash, and `approval_snapshot` (outside workflow gates) must
+  match the full stored policy snapshot. A current deny stops dispatch; the
+  approval meets an approval requirement only under the identical policy
+  snapshot, else the job returns to `APPROVAL_REQUIRED`. A failed dispatch
+  keeps the approval and each retry repeats these checks. A policy change while
+  the job waits makes the reconciler's next sweep end it `DENIED` without
+  dispatch; resubmit. The gateway drops client `approval_*` labels at submit.
 
 ---
 
@@ -95,7 +95,7 @@ The output policy system provides a two-phase model for scanning job results:
 
 Runs inline in `handleJobResult` after saga recording, before the final state
 transition. Uses `CheckOutputMeta(res, req)` which inspects metadata only
-(~1ms target).
+(~1ms design target; not measured).
 
 ```
 Job result received (SUCCEEDED)
@@ -646,45 +646,45 @@ eventual recovery for delay steps via `NextAttemptAt` checks.
 
 ---
 
-## 9. Crash-Safe Message Processing
+## 9. Message Processing and Crash Windows
 
-NATS JetStream provides **at-least-once delivery** with AckWait (10min) and
-MaxDeliver (100). However, there are crash windows between processing and
-acknowledgment that can cause duplicate work or data loss. The bus layer adds
-Redis-backed guards to close these gaps.
+NATS JetStream provides **at-least-once delivery**; `NATS_JS_ACK_WAIT` defaults to
+10min and MaxDeliver to 100. Receipt/admission is not proof of completion.
+Redis-backed guards can reduce duplicate processing, but do not close every
+crash window or guarantee exactly-once external effects.
 
 ### Idempotency Guard
 
-When `NatsBus.WithRedis(client)` is set, every durable JetStream subscription
-checks a processed-message key before invoking the handler:
+The Redis processed-message marker is a separate guard, not a completion ledger;
+a present marker skips the handler (admission checks still apply):
 
 ```
-Message arrives (stream=CORDUM_JOBS, seq=42):
+After admission checks (stream=CORDUM_JOBS, seq=42):
   ──EXISTS cordum:bus:processed:CORDUM_JOBS:42──
      │                                │
      │ exists → Ack (skip handler)    │ not exists → process
      │                                │
      └────────────────────────────────┘
                                       │
-                                ──handler()──SET processed──Ack──
+                          ──ACK-eligible handler outcome──SET processed──Ack──
 ```
 
 | Redis Key                                      | TTL   | Purpose                         |
 |------------------------------------------------|-------|---------------------------------|
-| `cordum:bus:processed:<stream>:<seq>`           | 10min | Idempotency dedup (= AckWait)   |
+| `cordum:bus:processed:<stream>:<seq>`           | 10min | Marker TTL, independent of configured AckWait |
 | `cordum:bus:inflight:<stream>:<seq>`            | 2min  | Observability (in-flight msgs)  |
 
-**Crash scenario covered**: Replica A processes a message, crashes before Ack.
-NATS redelivers to Replica B after AckWait. B finds the processed key in Redis
-and skips processing (just Acks). Without the guard, B would double-process.
+**Bounded crash case**: If Replica A stored the processed marker before crashing,
+B can skip the handler only while that marker still exists. A crash before the
+marker write, or redelivery after expiry, is not covered by this guard.
 
 ### In-Flight Tracking
 
 Before calling the handler, the bus sets a short-lived inflight key
 (`cordum:bus:inflight:<stream>:<seq>`, TTL 2min). This key is deleted after the
 handler completes. If the replica crashes mid-processing, the key expires via
-TTL. This is informational only — the actual retry mechanism is JetStream's
-redelivery.
+TTL. This is informational only; processing signed packets on redelivery requires
+a valid packet. A processing lease cannot prevent overlap after its expiry.
 
 ### DLQ-First Termination
 
@@ -703,10 +703,10 @@ After  (safe):    OnMessageTerminated() → success? → msg.Term()
 
 ### Graceful Degradation
 
-If Redis is unavailable (connection error, timeout), the idempotency check and
-inflight tracking are silently skipped. Processing continues with JetStream-only
-semantics (at-least-once with AckWait-based redelivery). A warning is logged on
-the first Redis failure per message.
+Do not infer fail-open processing from best-effort inflight tracking. Production
+raw admission and the processed-marker check can return a retry on Redis errors;
+JetStream's at-least-once delivery is not evidence that a handler completed.
+These guards do not qualify exactly-once effects or recovery after packet expiry.
 
 ---
 

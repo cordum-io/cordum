@@ -805,7 +805,7 @@ func (s *server) approvalRepairPlan(ctx context.Context, jobID string) (*store.A
 			if len(resp.GetSnapshots()) > 0 {
 				currentSnapshot = strings.TrimSpace(resp.GetSnapshots()[0])
 			}
-			if currentSnapshot != "" && snapshotBase(currentSnapshot) != snapshotBase(snapshot.SafetyRecord.PolicySnapshot) {
+			if currentSnapshot != "" && currentSnapshot != snapshot.SafetyRecord.PolicySnapshot {
 				opts.StaleSnapshot = true
 			}
 		}
@@ -1253,7 +1253,7 @@ func (s *server) handleApproveJob(w http.ResponseWriter, r *http.Request) {
 				result = handlerResult{http.StatusBadGateway, "safety kernel snapshot unavailable"}
 				return nil
 			}
-			if snapshotBase(currentSnapshot) != snapshotBase(policySnapshot) {
+			if currentSnapshot != policySnapshot {
 				// Policy changed since the approval was created. Re-evaluate
 				// the CURRENT policy against the stored request before
 				// admitting the human approval — without this check, a job
@@ -1644,6 +1644,15 @@ func (s *server) handleRejectJob(w http.ResponseWriter, r *http.Request) {
 		if req != nil && strings.TrimSpace(req.GetTopic()) == capsdk.SubjectWorkflowApprovalGate {
 			publishTarget = model.ApprovalPublishTargetDLQAndResult
 		}
+		rejectAgentID, rejectAgentName, rejectAgentRiskTier := "", "", ""
+		if req != nil && req.Labels != nil {
+			rejectAgentID, rejectAgentName, rejectAgentRiskTier = s.resolveAgentForAudit(ctx, tenant, req.Labels["agent_id"])
+		}
+		rejectActorID, rejectIdentitySource, rejectIdentityLabel := policybundles.PolicyActorIdentity(r)
+		if err := s.appendApprovalDecisionAudit(ctx, "reject", jobID, req.GetTopic(), rejectActorID, policybundles.PolicyRole(r), rejectIdentitySource, rejectIdentityLabel, reason, note, rejectAgentID, rejectAgentName, rejectAgentRiskTier); err != nil {
+			result = handlerResult{http.StatusInternalServerError, "rejection not applied: its audit entry was not stored"}
+			return nil
+		}
 		resolved, err := s.jobStore.ResolveApproval(ctx, store.ApprovalResolutionParams{
 			JobID:          jobID,
 			Decision:       model.ApprovalDecisionReject,
@@ -1656,6 +1665,7 @@ func (s *server) handleRejectJob(w http.ResponseWriter, r *http.Request) {
 			PublishTarget:  publishTarget,
 		})
 		if err != nil {
+			s.appendAuditEntryNamed(ctx, "reject_failed", "job", jobID, req.GetTopic(), rejectActorID, approvalRole, fmt.Sprintf("approval resolution failed: %v", err))
 			var conflict *store.ApprovalConflictError
 			if errors.As(err, &conflict) {
 				result = handlerResult{http.StatusConflict, approvalConflictPayload(http.StatusConflict, conflict.Code, conflict.Message)}
@@ -1695,13 +1705,6 @@ func (s *server) handleRejectJob(w http.ResponseWriter, r *http.Request) {
 			"job_id", jobID, "topic", rejectTopic,
 			"actor", policybundles.PolicyActorID(r), "role", policybundles.PolicyRole(r),
 			"reason", reason)
-		rejectAgentID, rejectAgentName, rejectAgentRiskTier := "", "", ""
-		if resolved.Request != nil && resolved.Request.Labels != nil {
-			rejectAgentID, rejectAgentName, rejectAgentRiskTier = s.resolveAgentForAudit(ctx, tenant, resolved.Request.Labels["agent_id"])
-		}
-		rejectActorID, rejectIdentitySource, rejectIdentityLabel := policybundles.PolicyActorIdentity(r)
-		// Rejection reduces authority and must complete; appendPolicyAudit logs persistence failures at ERROR.
-		_ = s.appendApprovalDecisionAudit(ctx, "reject", jobID, rejectTopic, rejectActorID, policybundles.PolicyRole(r), rejectIdentitySource, rejectIdentityLabel, reason, note, rejectAgentID, rejectAgentName, rejectAgentRiskTier)
 		result = handlerResult{http.StatusOK, map[string]string{"job_id": jobID}}
 		return nil
 	})
@@ -1902,9 +1905,8 @@ func (s *server) handleApprovalContext(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, response)
 }
 
-// snapshotBase returns the base policy hash from a combined snapshot string.
-// Combined snapshots have the form "base|cfg:hash"; this extracts just "base"
-// so that config-overlay changes don't invalidate existing approvals.
+// snapshotBase returns the base policy hash for audit fields and display.
+// Approval drift checks compare the complete snapshot identity instead.
 func snapshotBase(snap string) string {
 	if i := strings.Index(snap, "|"); i >= 0 {
 		return snap[:i]

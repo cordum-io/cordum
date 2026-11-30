@@ -1,5 +1,6 @@
 // Package execgrant implements the execution-grant v1 canonical byte profile.
-// It does not authenticate grants or authorize execution.
+// Verify authenticates envelopes and checks the executor's context. It does not
+// check revocation, authority epochs, usage counts or operator ceilings.
 package execgrant
 
 import (

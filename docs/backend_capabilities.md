@@ -18,7 +18,7 @@ This document tracks the current backend features, their status, and where they 
 - States: Redis job store (atomic via WATCH), deadlines, trace linkage.
 - Safety: Safety client with half-open circuit breaker; decisions persisted (includes effective_config payload).
 - Registry: in-memory with TTL expiry loop to drop dead workers.
-- Reliability: JetStream mode uses explicit ack/nak on durable subjects; scheduler is idempotent under redelivery (per-job lock + retryable errors).
+- Reliability: JetStream mode uses explicit ack/nak on durable subjects; per-job locks and replay records do not guarantee non-overlap after lease expiry or exactly-once external effects. Receipt is not completion.
 - Reconciler: timeout scans for dispatched/running; bounded retries + lock-based to avoid double processing.
 - Pending replayer: replays PENDING jobs past dispatch timeout to avoid stuck jobs.
 - DLQ: emits to `sys.job.dlq` on failures.
@@ -52,7 +52,7 @@ This document tracks the current backend features, their status, and where they 
 - Reliability: per-step retry/backoff (exponential), budget deadline hint from `timeout_sec`, approval steps pause/resume via API; job-result handling returns retryable errors (NAK) under transient store/lock failures so results aren’t dropped; reconciler replays terminal job states from JobStore and resumes delayed retries; tests cover fan-out/retry/approval/max_parallel.
 - Rerun: rerun-from-step and dry-run support.
 - Validation: workflow input schema validation; step input/output schema validation.
-- Audit: append-only timeline for run events.
+- Audit: per-run event timeline (newest 1000 entries, deleted with its run; [CLM-064](contract/claims.yaml), status supported).
 - Hooks: callbacks on step dispatch/finish for observability.
 - Routing: route labels/worker_id propagated to job labels for scheduler hints; cancel guard prevents further dispatch after cancel.
 

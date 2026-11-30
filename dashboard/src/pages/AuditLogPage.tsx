@@ -59,6 +59,7 @@ import {
   type AuditVerifyResult,
 } from "@/hooks/useAuditVerify";
 import { useIsAdmin } from "@/hooks/usePermission";
+import { auditDisplayState, AUDIT_GAP_LABEL, isAuditFailureGap } from "@/hooks/useAuditChainVerify";
 
 const PAGE_LIMIT = 200;
 
@@ -1120,7 +1121,10 @@ function ChainSignatureVerdict({
     );
   }
 
-  if (event.seq < chain.retention_boundary_seq) {
+  const eventGaps = (chain.gaps ?? []).filter((gap) => gap.at_seq === event.seq);
+  const tamperGap = eventGaps.find(isAuditFailureGap);
+  if (!tamperGap && (event.seq < chain.retention_boundary_seq ||
+      eventGaps.some((gap) => gap.type === "retention_trimmed"))) {
     return (
       <div className="space-y-1">
         <StatusBadge variant="muted">Pending</StatusBadge>
@@ -1133,14 +1137,6 @@ function ChainSignatureVerdict({
     );
   }
 
-  const tamperGap = chain.gaps.find(
-    (g) =>
-      g.at_seq === event.seq &&
-      (g.type === "missing" ||
-        g.type === "hash_mismatch" ||
-        g.type === "out_of_order"),
-  );
-
   if (tamperGap) {
     return (
       <div className="space-y-1">
@@ -1149,7 +1145,7 @@ function ChainSignatureVerdict({
         </StatusBadge>
         <p className="text-xs text-muted-foreground">
           Chain seq #{event.seq} failed verification — tamper detected
-          ({tamperGap.type.replace(/_/g, " ")}). Investigate via
+          ({AUDIT_GAP_LABEL[tamperGap.type]}). Investigate via
           /govern/verification before relying on this entry for compliance
           export.
         </p>
@@ -1183,14 +1179,38 @@ function ChainSignatureVerdict({
     );
   }
 
+  const state = auditDisplayState(chain);
+  if (state !== "ok" && state !== "hash_only") {
+    return (
+      <div className="space-y-1">
+        <StatusBadge variant="warning">Authentication unavailable</StatusBadge>
+        <p className="text-xs text-muted-foreground">
+          The cached result does not establish authentication for seq #{event.seq}.
+          Review the verification gaps before relying on this entry.
+        </p>
+      </div>
+    );
+  }
+  if (state === "hash_only" || event.seq < chain.hmac_activated_seq) {
+    return (
+      <div className="space-y-1">
+        <StatusBadge variant="muted">Hash-chain only</StatusBadge>
+        <p className="text-xs text-muted-foreground">
+          Hash linkage is not signature evidence. This event is before HMAC
+          activation or the cached result does not attest authentication.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-1">
       <StatusBadge variant="healthy" dot>
         Verified
       </StatusBadge>
       <p className="text-xs text-muted-foreground">
-        Chain seq #{event.seq} is hash-linked and present in the verified chain
-        window ({chain.verified_events} of {chain.total_events} events).
+        Chain seq #{event.seq} is in the authenticated portion of the cached
+        verification window, at or after HMAC activation #{chain.hmac_activated_seq}.
       </p>
     </div>
   );

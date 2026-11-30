@@ -1,7 +1,9 @@
 package agentd
 
 import (
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -125,6 +127,7 @@ func (c *SafeAllowCache) Put(req SafeAllowCacheRequest, resp EvaluateResponse) b
 func (c *SafeAllowCache) evictOverflowLocked() {
 	for len(c.records) > c.maxEntries && len(c.order) > 0 {
 		victim := c.order[0]
+		c.order[0] = ""
 		c.order = c.order[1:]
 		delete(c.records, victim)
 	}
@@ -133,7 +136,7 @@ func (c *SafeAllowCache) evictOverflowLocked() {
 func (c *SafeAllowCache) removeOrderKeyLocked(key string) {
 	for i, existing := range c.order {
 		if existing == key {
-			c.order = append(c.order[:i], c.order[i+1:]...)
+			c.order = slices.Delete(c.order, i, i+1)
 			return
 		}
 	}
@@ -197,9 +200,18 @@ func safeAllowCacheKey(req SafeAllowCacheRequest) string {
 		strings.Join(tags, ","),
 		strings.ToLower(strings.TrimSpace(req.Labels["command.class"])),
 		strings.ToLower(strings.TrimSpace(req.Labels["command.family"])),
-		strings.TrimSpace(req.ActionHash),
-		strings.TrimSpace(req.InputHash),
 	)
+	labelKeys := make([]string, 0, len(req.Labels))
+	for key := range req.Labels {
+		if strings.HasPrefix(key, "artifact.") || strings.HasPrefix(key, "kube.") {
+			labelKeys = append(labelKeys, key)
+		}
+	}
+	sort.Strings(labelKeys)
+	for _, key := range labelKeys {
+		parts = append(parts, strconv.Quote(key)+"="+strconv.Quote(req.Labels[key]))
+	}
+	parts = append(parts, strings.TrimSpace(req.ActionHash), strings.TrimSpace(req.InputHash))
 	return strings.Join(parts, "\x00")
 }
 

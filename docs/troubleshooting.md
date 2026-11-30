@@ -1216,7 +1216,7 @@ Interpretation:
 |-------|---------|
 | `approval_status=pending` + `approval_actionability=actionable` | Normal active approval |
 | `approval_status=approved/rejected` + job still `APPROVAL_REQUIRED` | Legacy zombie approval; repairable |
-| `approval_status=invalidated` | Request/workflow drifted; refresh and re-evaluate |
+| `approval_status=invalidated` | The request, workflow run or policy changed while the job waited. The job is `DENIED` and was not dispatched; resubmit it if it should still run |
 | `approval_status=repaired` | Operator or reconciler repaired an inconsistent record |
 
 ### Understand structured `409` conflicts
@@ -1227,7 +1227,7 @@ Approve/reject/repair endpoints now return machine-readable conflict codes:
 |------|---------|-----------------|
 | `approval_retryable_lock` | Another approval decision or repair is in progress | Wait a moment and retry |
 | `approval_terminal_run` | Workflow run already moved past this approval | Refresh the run and inspect final state |
-| `approval_stale_snapshot` | Policy snapshot drifted | Re-evaluate against the latest policy |
+| `approval_stale_snapshot` | Policy snapshot drifted | The gateway re-checked the request under current policy for the original requester and policy no longer allows it; resubmit the job |
 | `approval_stale_request` | Underlying job request changed | Refresh and review the latest request |
 | `approval_not_actionable` | Approval is no longer actionable | Refresh dashboard state |
 | `approval_already_resolved` | Decision already recorded | Review audit/history; no repair needed |

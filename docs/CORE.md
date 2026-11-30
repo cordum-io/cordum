@@ -600,9 +600,9 @@ Standardize:
 
 ---
 
-## 6) Immutable run/event log (append‑only timeline)
+## 6) Run/event log (bounded per-run timeline)
 
-Maintain an append-only timeline:
+Maintain a per-run timeline (newest 1000 entries, deleted with its run; [CLM-064](contract/claims.yaml), status supported):
 - state transitions, decisions, approvals, dispatches, result pointers
 
 **Why:** audit, replay, postmortems, “why did it do that?”
