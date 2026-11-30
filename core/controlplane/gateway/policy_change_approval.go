@@ -85,12 +85,15 @@ func (s *server) proposePolicyChange(ctx context.Context, revision int64, bundle
 	}
 	entry.Action, entry.ResourceType, entry.ResourceID = "policy_change.propose", "policy_change", id
 	err := s.commitConfigWithPolicyAudit(ctx, configsvc.ScopeSystem, policyChangesID, func(doc *configsvc.Document) error {
-		changes := map[string]any{}
-		if raw, exists := doc.Data[policyChangesKey]; exists {
-			var ok bool
-			if changes, ok = raw.(map[string]any); !ok || changes == nil {
-				return fmt.Errorf("invalid pending policy changes")
-			}
+		// Absent and null both mean no pending changes: the config API's
+		// managed-key guard lets a null be stored on an absent doc.
+		raw := doc.Data[policyChangesKey]
+		changes, ok := raw.(map[string]any)
+		if !ok && raw != nil {
+			return fmt.Errorf("invalid pending policy changes")
+		}
+		if changes == nil {
+			changes = map[string]any{}
 		}
 		changes[id] = change
 		if doc.Data == nil {
