@@ -6,6 +6,7 @@
  * OpenAPI spec version: 2026-05-09.2
  */
 import type { AuditVerifyGap } from "./auditVerifyGap.ts";
+import type { AuditVerifyResultIntegrity } from "./auditVerifyResultIntegrity.ts";
 import type { AuditVerifyResultStatus } from "./auditVerifyResultStatus.ts";
 
 export interface AuditVerifyResult {
@@ -23,4 +24,10 @@ export interface AuditVerifyResult {
   first_seq?: number;
   /** Last sequence number observed in the verified range. */
   last_seq?: number;
+  /** First sequence requiring an HMAC tag; 0 means authentication has not been activated. */
+  hmac_activated_seq: number;
+  /** Number of events in the requested range before authentication activation. */
+  unauthenticated_events: number;
+  /** Authentication of the activated portion of the requested range. */
+  integrity: AuditVerifyResultIntegrity;
 }

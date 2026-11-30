@@ -2,11 +2,100 @@ package claude
 
 import (
 	"context"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf16"
 )
+
+func TestArtifactBindingProgramPathsMustBeHashed(t *testing.T) {
+	for _, tc := range []struct {
+		name, command, program string
+		bound                  bool
+	}{
+		{"missing_program", "bin/kubectl apply -f manifest.yaml", "", false},
+		{"hashed_program", "bin/kubectl apply -f manifest.yaml", "bin/kubectl", true},
+		{"hashed_interpreter", "./node.exe deploy.js", "node.exe", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cwd := t.TempDir()
+			artifactWriteFiles(t, cwd, map[string]string{"manifest.yaml": "kind: ConfigMap\n", "deploy.js": "console.log('reviewed')\n",
+				"bin/kubectl.exe": "other program\n", "kc.yaml": "current-context: dev\ncontexts:\n- name: dev\n  context: {}\n"})
+			if tc.program != "" {
+				artifactWriteFiles(t, cwd, map[string]string{tc.program: "reviewed program\n"})
+			}
+			labels := artifactBindingLabels(context.Background(), artifactHookInput(cwd, tc.command), map[string]string{"KUBECONFIG": filepath.Join(cwd, "kc.yaml")}, "unknown")
+			reason := "unrecognized"
+			if tc.bound {
+				reason = ""
+			}
+			if (labels["artifact.binding"] == "bound") != tc.bound || labels["artifact.unbound_reason"] != reason {
+				t.Fatalf("labels = %v, want bound=%v reason=%q", labels, tc.bound, reason)
+			}
+		})
+	}
+}
+
+func TestArtifactBindingWindowsProgramPathsMustBeHashed(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("MSYS program resolution is Windows only")
+	}
+	cwd := t.TempDir()
+	artifactWriteFiles(t, cwd, map[string]string{"manifest.yaml": "kind: ConfigMap\n", "deploy.js": "console.log('reviewed')\n",
+		"deploy.sh": "echo reviewed\n", "bin2/kubectl.exe": "kubectl v1\n", "node.exe": "node v1\n", "tools/bash.exe": "bash v1\n",
+		"kc.yaml": "current-context: dev\ncontexts:\n- name: dev\n  context: {}\n"})
+	shortcut := filepath.Join(cwd, "bin3", "kubectl.lnk")
+	artifactProgramWrite(t, shortcut, "shortcut v1\n")
+	artifactProgramAttrib(t, "+r", shortcut)
+	artifactProgramWrite(t, filepath.Join(cwd, "other4", "kubectl"), "kubectl v1\n")
+	artifactProgramMagicLink(t, filepath.Join(cwd, "bin4"), "other4")
+	artifactProgramWrite(t, `\\?\`+filepath.Join(cwd, "node."), "node v1\n")
+	for _, command := range []string{
+		"bin2/kubectl apply -f manifest.yaml", "./node deploy.js", "tools/bash deploy.sh",
+		"bin3/kubectl apply -f manifest.yaml", "bin4/kubectl apply -f manifest.yaml", "./node. deploy.js",
+	} {
+		t.Run(command, func(t *testing.T) {
+			labels := artifactBindingLabels(context.Background(), artifactHookInput(cwd, command), map[string]string{"KUBECONFIG": filepath.Join(cwd, "kc.yaml")}, "unknown")
+			if labels["artifact.binding"] != "unbound" || labels["artifact.unbound_reason"] != "unrecognized" {
+				t.Fatalf("labels = %v, want unbound reason unrecognized", labels)
+			}
+		})
+	}
+}
+
+// These builders retain QA round 5's on-disk Windows fixtures.
+func artifactProgramWrite(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func artifactProgramAttrib(t *testing.T, flag, path string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "attrib", flag, path).CombinedOutput(); err != nil {
+		t.Fatalf("attrib %s: %v %s", flag, err, out)
+	}
+}
+
+func artifactProgramMagicLink(t *testing.T, path, target string) {
+	t.Helper()
+	data := append([]byte("!<symlink>"), 0xff, 0xfe)
+	for _, u := range utf16.Encode([]rune(target)) {
+		data = append(data, byte(u), byte(u>>8))
+	}
+	artifactProgramWrite(t, path, string(append(data, 0, 0)))
+	artifactProgramAttrib(t, "+s", path)
+}
 
 func TestArtifactBindingRecognizesOnlyModeledCommands(t *testing.T) {
 	cwd := t.TempDir()

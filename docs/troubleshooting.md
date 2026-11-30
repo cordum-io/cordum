@@ -1215,9 +1215,17 @@ Interpretation:
 | Field | Meaning |
 |-------|---------|
 | `approval_status=pending` + `approval_actionability=actionable` | Normal active approval |
-| `approval_status=approved/rejected` + job still `APPROVAL_REQUIRED` | Legacy zombie approval; repairable |
-| `approval_status=invalidated` | Request/workflow drifted; refresh and re-evaluate |
+| `approval_status=approved` + job still `APPROVAL_REQUIRED` | Legacy partial approval; `apply_approved_resolution` re-queues the job only while its approval snapshot binds and neither the request nor the policy snapshot is stale (see below) |
+| `approval_status=rejected` + job still `APPROVAL_REQUIRED` | Legacy partial rejection; `apply_rejected_resolution` moves the job to `DENIED` and sends it to the DLQ |
+| `approval_status=invalidated` | The request, workflow run or policy changed while the job waited. The job is `DENIED` and was not dispatched; resubmit it if it should still run |
 | `approval_status=repaired` | Operator or reconciler repaired an inconsistent record |
+
+For an approved job, `approvalSnapshotBinds` requires a non-empty
+`approval_snapshot` label matching the stored safety decision's policy snapshot;
+approval-gate topics always bind. With an unchanged request and a non-stale policy
+snapshot, a missing or different `approval_snapshot` gives plan kind `none`: it
+needs a fresh human decision, not a repair. A changed request or a stale policy
+snapshot instead plans an `invalidate_*` repair.
 
 ### Understand structured `409` conflicts
 
@@ -1227,7 +1235,7 @@ Approve/reject/repair endpoints now return machine-readable conflict codes:
 |------|---------|-----------------|
 | `approval_retryable_lock` | Another approval decision or repair is in progress | Wait a moment and retry |
 | `approval_terminal_run` | Workflow run already moved past this approval | Refresh the run and inspect final state |
-| `approval_stale_snapshot` | Policy snapshot drifted | Re-evaluate against the latest policy |
+| `approval_stale_snapshot` | Policy snapshot drifted | The gateway re-checked the request under current policy for the original requester and policy no longer allows it; resubmit the job |
 | `approval_stale_request` | Underlying job request changed | Refresh and review the latest request |
 | `approval_not_actionable` | Approval is no longer actionable | Refresh dashboard state |
 | `approval_already_resolved` | Decision already recorded | Review audit/history; no repair needed |
@@ -1253,7 +1261,7 @@ curl -sS --cacert ./certs/ca/ca.crt -X POST "https://localhost:8081/api/v1/appro
 
 Common dry-run `plan.kind` values:
 
-- `repair_approved_resolution` / `repair_rejected_resolution` — legacy partial approval
+- `apply_approved_resolution` / `apply_rejected_resolution` — legacy partial approval
 - `invalidate_terminal_run` — workflow already ended
 - `invalidate_stale_snapshot` — policy snapshot drifted
 - `invalidate_stale_request` — job payload/hash drifted

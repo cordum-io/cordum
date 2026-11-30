@@ -1,22 +1,24 @@
 # Audit Chain Architecture
 
-> Tamper-evident, append-only audit logging for Cordum.
+> Hash-linked audit logging for events appended through Cordum's Chainer.
 
 ## Overview
 
-Cordum's audit chain provides **cryptographic tamper-evidence** for every
-security-relevant event that flows through the control plane. It combines:
+Cordum's audit chain links events appended through `core/audit.Chainer`.
+The supported mechanism is scoped to those events, not a completeness or
+deployment-wide integrity guarantee ([CLM-057](contract/claims.yaml)). It combines:
 
 1. **SHA-256 hash chaining** — each event's hash includes its predecessor's
-   hash, so modifying any historical event invalidates every successor.
+   hash; verification checks hashes and links in the scanned range.
 2. **HMAC-SHA256 authentication** (optional) — each event is signed with a
-   shared secret so only processes holding the key can produce valid entries.
-3. **Redis Streams** as the append-only storage layer, with a CAS-guarded
+   configured shared secret when appended through the Chainer.
+3. **Redis Streams** as the event storage layer, with a CAS-guarded
    head pointer for concurrent safety.
 
-Together these properties satisfy the SOC2 CC7.2 (monitoring of controls)
-and CC7.3 (detection of security incidents) trust criteria documented in
-`core/audit/soc2.go`.
+`core/audit/soc2.go` maps event types to SOC2 trust criteria, including
+CC7.2 and CC7.3. This is a supported classification mapping, not an
+attestation or a statement that those criteria are satisfied
+([CLM-058](contract/claims.yaml)).
 
 ## Data Model
 
@@ -52,12 +54,9 @@ before hashing**: `seq`, `event_hash`, `hmac`. Critically, `prev_hash` is
 event_hash = SHA-256(canonical_json(event with seq=0, event_hash="", hmac=""))
 ```
 
-This means:
-
-- Modifying any field of any past event changes its `event_hash`.
-- Because the next event's `prev_hash` recorded the original hash, the next
-  event now fails verification too.
-- The corruption **cascades forward** through the entire chain.
+Verification recomputes the canonical event hashes and checks predecessor
+links in the scanned range. This does not establish that all control-plane
+events reached the chain; see the CLM-057 boundary above.
 
 ### CAS Append (Lua Script)
 
@@ -92,14 +91,10 @@ checks `XLEN == 0`.
 
 ### Threat Model
 
-SHA-256 hash chaining detects **external tampering** (someone modifies
-entries in the stream). However, an attacker with **Redis write access**
-could recompute the entire chain from any point — the hashes are
-deterministic from the event payload alone.
-
-HMAC-SHA256 closes this gap. With HMAC enabled, producing a valid chain
-entry requires possession of the signing key. An attacker who can write to
-Redis but doesn't have the key cannot forge valid HMAC tags.
+Hash and keyed authentication tag checks apply to the events and keys
+supplied to chain verification. Tagging depends on a configured signing key; this
+mechanism is supported, not a universal forgery or tamper-resistance
+assurance ([CLM-057](contract/claims.yaml)).
 
 ### Configuration
 

@@ -168,8 +168,12 @@ func (s *server) handleCreateWorkerCredential(w http.ResponseWriter, r *http.Req
 	if existing != nil {
 		action = "rotate"
 	}
-	// The entry comes first: an issued token or a rotation cannot be taken back.
-	if err := s.appendNamedAuditEntry(r.Context(), action, "worker_credential", req.WorkerID, req.WorkerID, policybundles.PolicyActorID(r), policybundles.PolicyRole(r), action+" worker credential "+req.WorkerID); err != nil {
+	// Admission comes first; a later issuance failure does not make this a success receipt.
+	if err := s.appendPolicyAudit(r.Context(), policybundles.PolicyAuditEntry{
+		Action: action, ResourceType: "worker_credential", ResourceID: req.WorkerID, ResourceName: req.WorkerID,
+		Tenant: tenant, ActorID: policybundles.PolicyActorID(r), Role: policybundles.PolicyRole(r),
+		Message: "authorize " + action + " worker credential " + req.WorkerID,
+	}); err != nil {
 		writeErrorJSON(w, http.StatusInternalServerError, "worker credential not issued: its audit entry was not stored")
 		return
 	}
@@ -315,8 +319,14 @@ func (s *server) handleDeleteWorkerCredential(w http.ResponseWriter, r *http.Req
 		"actor", policybundles.PolicyActorID(r),
 		"role", policybundles.PolicyRole(r),
 	)
-	// Must complete: the revoke removes authority, so a lost entry is only logged (ERROR).
-	s.appendAuditEntryNamed(r.Context(), "revoke", "worker_credential", workerID, workerID, policybundles.PolicyActorID(r), policybundles.PolicyRole(r), "revoke worker credential "+workerID)
+	// Must complete: never restore authority when evidence is unavailable.
+	if err := s.appendPolicyAudit(r.Context(), policybundles.PolicyAuditEntry{
+		Action: "revoke", ResourceType: "worker_credential", ResourceID: workerID, ResourceName: workerID,
+		Tenant: tenant, ActorID: policybundles.PolicyActorID(r), Role: policybundles.PolicyRole(r),
+		Message: "revoke worker credential " + workerID,
+	}); err != nil {
+		w.Header().Set("Cordum-Audit-Status", "unavailable")
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

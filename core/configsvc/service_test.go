@@ -222,7 +222,10 @@ func checkUnownedDocument(t *testing.T, scope Scope, stored Document) {
 	if err := svc.Set(ctx, write); !errors.Is(err, ErrTenantMismatch) {
 		t.Errorf("Set at the stored revision = %v, want ErrTenantMismatch", err)
 	}
-	if err := svc.SetWithRetry(ctx, scope, "a/x", 3, func(*Document) error { return nil }); !errors.Is(err, ErrTenantMismatch) {
+	if err := svc.SetWithRetry(ctx, scope, "a/x", 3, func(*Document) error {
+		t.Error("mutator called for unowned document")
+		return nil
+	}); !errors.Is(err, ErrTenantMismatch) {
 		t.Errorf("SetWithRetry = %v, want ErrTenantMismatch", err)
 	}
 	if got, err := srv.Get(key); err != nil || got != string(raw) {
