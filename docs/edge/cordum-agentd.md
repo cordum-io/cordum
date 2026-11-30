@@ -74,19 +74,10 @@ suffixed keys and strips bare ones as defense-in-depth.
 
 Gateway decisions map to the hook result as follows:
 
-- `ALLOW` returns a quiet allow so safe actions are not noisy, unless it carries a
-  policy constraint kind (see `CONSTRAIN` below).
+- `ALLOW` returns a quiet allow so safe actions are not noisy, unless it carries a policy constraint kind (see `CONSTRAIN`).
 - `DENY`, `THROTTLE`, and fail-closed degraded paths (see the outage modes below) return
   concise deny copy. The action is not run.
-- `CONSTRAIN` returns allow with `updated_input` from Gateway, unless the decision
-  carries a policy constraint kind. An `ALLOW` or `CONSTRAIN` whose constraints hold a
-  non-empty `budgets`, `sandbox`, `toolchain`, `diff` or `redactionLevel` entry returns
-  deny with a reason naming the kinds, no `updated_input`, and the action is not run.
-  The hook path applies none of these five kinds, and an unknown kind is treated the
-  same. The Edge event records the `DENY`, and such a decision is never stored in the
-  safe allow cache. This covers this hook path only, not the job or MCP paths. Tests:
-  `TestEvaluatorConstrainUnenforceableKindDenies` and
-  `TestEvaluatorAllowWithConstraintsDeniesUncached`.
+- `CONSTRAIN` returns allow with `updated_input` from Gateway, unless the decision carries a policy constraint kind. An `ALLOW` or `CONSTRAIN` whose constraints hold a non-empty `budgets`, `sandbox`, `toolchain`, `diff` or `redactionLevel` entry returns deny with a reason naming the kinds, no `updated_input`, and the action is not run; the hook path applies none of these five kinds, and an unknown kind is treated the same. The Edge event records the `DENY`, and the decision is never stored in the safe allow cache. This covers the Edge hook path only, not the job or MCP paths. Tests: `TestEvaluatorConstrainUnenforceableKindDenies`, `TestEvaluatorAllowWithConstraintsDeniesUncached`.
 - `REQUIRE_APPROVAL` defaults to an immediate retry flow: agentd returns the
   `approval_ref`, approval URL/context when available, and guidance to approve
   then retry the same tool call. P0 does not rely on Claude interactive defer
@@ -105,9 +96,7 @@ the hook stops waiting. `cordum-hook` sends its remaining agentd budget in the
 `X-Cordum-Hook-Budget-Ms` header; without it agentd assumes the default `4s`.
 The last second is for consuming an approval, flushing evidence, and answering.
 Approval consumes the single-use approval and then allows the action, forwarding
-optional reviewer-updated input, unless the consumed decision is an `ALLOW` or
-`CONSTRAIN` that carries a policy constraint kind: that is denied the same way
-(`TestConsumedApprovalConstrainUnenforceableKindDenies`). Rejection returns `DENY`. An approval still
+optional reviewer-updated input, unless the consumed decision is an `ALLOW` or `CONSTRAIN` carrying a policy constraint kind: that is denied the same way (`TestConsumedApprovalConstrainUnenforceableKindDenies`). Rejection returns `DENY`. An approval still
 pending when the wait ends, or a failed Gateway wait, returns the same
 `REQUIRE_APPROVAL` answer as with inline wait off: the hook denies with
 `approval_ref` and retry guidance. Approval-derived allows are never stored in
