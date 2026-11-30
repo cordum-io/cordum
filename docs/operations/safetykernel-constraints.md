@@ -32,6 +32,21 @@ rules:
       redaction_level: moderate
 ```
 
+## Dispatch to workers
+
+The scheduler handles three budgets itself: `max_runtime_ms`, `max_retries`
+and `max_concurrent_jobs`. Every other field a decision sets must be listed
+exactly as `enforces.<field>` in the receiving worker's heartbeat
+capabilities (Go SDK `runtime.Config.Capabilities`), using the dotted path
+from the table above. For example, `sandbox.isolated` needs
+`enforces.sandbox.isolated`, and the `redaction_level` in the example above
+needs `enforces.redaction_level`.
+
+The scheduler prefers workers that declare every such field. If the selected
+worker or pool subject lacks one, the job ends `DENIED` with DLQ reason code
+`constraint_unenforced`, and nothing is dispatched. Cordum does not verify a
+declaration, so declare only fields the worker applies.
+
 ## Deprecated keys: `max_output_bytes`, `allowed_destinations`, `redact_patterns`
 
 The schema still accepts these three keys under `rules[].constraints`, so
@@ -44,10 +59,13 @@ policies.
 
 Use these instead:
 
-- `budgets`, which the scheduler applies to the job. `max_runtime_ms` caps
-  the job deadline. `max_artifact_bytes`, `max_retries` and
-  `max_concurrent_jobs` reach the worker as `CORDUM_MAX_ARTIFACT_BYTES`,
-  `CORDUM_MAX_RETRIES` and `CORDUM_MAX_CONCURRENT_JOBS`.
+- `budgets`. The scheduler applies `max_runtime_ms` (it caps the job
+  deadline), `max_retries` and `max_concurrent_jobs`. `max_artifact_bytes`
+  needs a worker that declares it (see
+  [Dispatch to workers](#dispatch-to-workers)). `max_artifact_bytes`,
+  `max_retries` and `max_concurrent_jobs` also reach the worker as
+  `CORDUM_MAX_ARTIFACT_BYTES`, `CORDUM_MAX_RETRIES` and
+  `CORDUM_MAX_CONCURRENT_JOBS`.
 - Output rules (see [output-policy.md](../output-policy.md)).
   `output_rules[].match.max_output_bytes` matches outputs larger than the
   given size. Use `decision: quarantine` when matching sensitive output must
