@@ -287,6 +287,7 @@ var gatewayConfigWriters = map[string]string{
 	"savePolicySnapshots":              "stores snapshots after the entry naming them is stored",
 	"storePolicyAudit":                 "writes the policy audit log itself",
 	"commitConfigWithPolicyAudit":      "stores system/policy or the pending policy-change doc together with its audit entry",
+	"markPolicyChangeActivated":        "marks a pending policy change activated after its activate entry is stored",
 	"handleCreatePool":                 "writes the pools config in system/default",
 	"handleUpdatePool":                 "writes the pools config in system/default",
 	"deletePoolFromConfig":             "writes the pools config in system/default",

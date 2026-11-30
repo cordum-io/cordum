@@ -4789,6 +4789,41 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+  /api/v1/policy/changes/{id}/approve:
+    post:
+      operationId: approvePolicyChange
+      summary: Approve and activate a pending policy change
+      description: >
+        The approver needs policy.approve and must not share the author's
+        principal or API key (403 `self_approval_denied`; the change stays
+        pending). A change that is not pending (`policy_change_not_pending`)
+        or whose base revision is stale (`POLICY_VERSION_CONFLICT`) answers 409
+        and nothing is applied. The approval is audited before activation.
+      tags: [Policy]
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Pending change ID returned when the change was proposed.
+        schema: {type: string}
+      - $ref: '#/components/parameters/TenantID'
+      responses:
+        '200':
+          description: Change approved and active
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PolicyChangeActivated'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
   /api/v1/policy/audit:
     get:
       operationId: getPolicyAudit
@@ -13164,6 +13199,14 @@ components:
           items:
             $ref: '#/components/schemas/SafetyDecision'
           nullable: true
+    PolicyChangeActivated:
+      type: object
+      required: [status, change_id, snapshot_before, snapshot_after]
+      properties:
+        status: {type: string, enum: [activated]}
+        change_id: {type: string}
+        snapshot_before: {type: string, description: Snapshot of the replaced bundles; empty when there were none.}
+        snapshot_after: {type: string, description: Snapshot of the activated bundles; empty when there are none.}
     PolicySnapshot:
       type: object
       properties:
