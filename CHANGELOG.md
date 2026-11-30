@@ -6,6 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- `core/execgrant` OpenTrustFile loads executor grant trust from one operator file and publishes reloads atomically; no service uses it yet, and it performs no key custody, revocation or epoch checks.
 - `core/execgrant` Verify authenticates signed grants against the executor's context; no service calls it yet, and revocation, authority epochs, usage counts and operator ceilings are not checked.
 - Typed `core/k8sapply` v1 proposal validation and canonical grant-action parameters; executes nothing and is not yet used by any service.
 
@@ -17,6 +18,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 
 - Edge agentd: when identical concurrent hook calls share one inline approval, each call's decision event carries the approval_ref, not only the first call's (task-d75a7d59).
+
+- Audit chain verification lists at most 1,000 `missing` gap entries per walk while keeping the `compromised` verdict, and stops when its request context is cancelled (task-f52688f1).
+
+- API-key issuance, worker credential issuance/rotation, and generic config writes
+  now require durable, attributed audit admission before mutation; an audit failure
+  returns an error without applying the change. Generic config writes cannot replace
+  audit history. Applied API-key, worker credential, and worker-session revocations
+  still complete with their existing success statuses when evidence storage fails,
+  but report `Cordum-Audit-Status: unavailable`. No configuration change is required.
 
 - Docs: distinguish replay admission from completion and bound processed-marker and lease guarantees; neither promises exactly-once external effects.
 
@@ -309,6 +319,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Documentation
 
+- Pack policy snapshots: correct `docs/pack.md` to describe install-order changes
+  that change the winning rule or default, and stability for bundle comments and
+  `installed_at` edits that preserve merge order (task-b4eaa1d5).
+
 - Input policy: `docs/safety/decision-thresholds.md` and claim CLM-086 now state that the `require_human` thresholds act only on input deny rules marked `reviewable: true`, and name the tests that cover it (task-4adb51d1).
 
 - Edge observe contract: clarify that reachable governance applies deny, approval and
@@ -330,6 +344,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - OpenAPI: `PUT /api/v1/policy/output/rules/{id}` (`upsertOutputRule`) now describes what the gateway does. It enables or disables an existing output rule, takes a body with only `enabled`, and returns the rule id, `enabled`, `bundle_id` and `updated_at`. The spec lists its `403` and `404` responses, its `409` (`POLICY_SIGNING_REQUIRED` when, under enforce, the stored bundle holding the rule does not verify; `POLICY_VERSION_CONFLICT` when the policy changed during the write) and its `503` (`POLICY_SIGNING_REQUIRED` when, under enforce, no trusted policy signing key resolves). The regenerated dashboard, TypeScript and Python clients type the body and result as `OutputRuleToggleRequest` and `OutputRuleToggleResult` (task-8823f912).
 
 ### Breaking changes
+
+- `PUT /api/v1/policy/shadows/{id}` uses the same candidate validation as
+  bundle PUT. Content that parses but fails validation, such as an invalid
+  or unsafe pattern, now returns 400 `POLICY_VALIDATION_FAILED` and stores
+  nothing. Shadows stored earlier are not re-validated. No configuration
+  needs review (task-f7d6c906).
 
 - Approval decisions require a writable policy audit log (config-service Redis).
   Rejecting a job returns 500 and leaves it awaiting approval if its audit entry
