@@ -785,6 +785,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - Docs: the Safety Kernel reload section and MCP policy-bundle tool page now describe whole-candidate policy validation and the last known-good policy on a rejected reload (task-eb096e08).
 
 - Docs: the scheduler-internals approval flow and the approval troubleshooting tables now describe the fresh Safety Kernel decision at dispatch and the `DENIED` outcome when a policy change invalidates a waiting approval (task-43dd48e1).
+- Docs: the Safety Kernel constraints reference, the docs/CORE.md status lines, DESIGN.md's budget summary and the production limits list now state that a job whose constraints a worker must apply is dispatched only to a worker declaring `enforces.<kind>`, and otherwise ends `DENIED` (`constraint_unenforced`); Cordum does not verify the declaration (task-58f6d482).
 - Docs: Edge overview, Claude Code, CLI and runbook outage statements now follow
   the failure and partition behavior contract's measured hook and Gateway probes.
   The P0 decision table is labeled design intent; agentd Gateway-outage handling

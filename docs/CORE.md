@@ -413,7 +413,7 @@ Extend scheduler mapping to support constraints:
 
 ## 11) Budgets + quotas
 
-**Status:** Partially implemented: the scheduler enforces the `max_retries` and `max_concurrent_jobs` constraints; `max_runtime_ms`, `max_artifact_bytes` and the diff limits are advisory (see the [enforcement support matrix](contract/enforcement-matrix.yaml)); gateway enforces max concurrent runs.
+**Status:** Partially implemented: the scheduler enforces the `max_retries` and `max_concurrent_jobs` constraints; `max_runtime_ms`, `max_artifact_bytes` and the diff limits are advisory (see the [enforcement support matrix](contract/enforcement-matrix.yaml)), and a job carrying `max_artifact_bytes` or a diff limit is dispatched only to a worker that declares enforcing it (see [Safety policy constraints](operations/safetykernel-constraints.md)); gateway enforces max concurrent runs.
 
 Per tenant / per actor:
 - max concurrent runs
@@ -576,7 +576,7 @@ Scheduler routes based on `requires[]`.
 
 **Why (planned):** lets you enforce “this job can’t touch network” at the platform level.
 
-**Status:** Partially implemented: scheduler routes by `requires` and constraints are passed via env; sandbox enforcement is up to workers/runners.
+**Status:** Partially implemented: scheduler routes by `requires` and constraints are passed via env; a job carrying sandbox, toolchain, diff or redaction constraints is dispatched only to a worker that declares enforcing each one, otherwise it is denied (see [Safety policy constraints](operations/safetykernel-constraints.md)); sandbox enforcement is up to workers/runners, and Cordum does not verify the declaration.
 
 ### Package integration
 - Collectors request network egress; LLM steps request “no network”.
@@ -623,7 +623,7 @@ Budgets are safety:
 
 **Why:** keeps early packages safe and sellable.
 
-**Status:** Partially implemented: the scheduler enforces the `max_retries` and `max_concurrent_jobs` constraints; the runtime, artifact and diff budgets are advisory (see the [enforcement support matrix](contract/enforcement-matrix.yaml)).
+**Status:** Partially implemented: the scheduler enforces the `max_retries` and `max_concurrent_jobs` constraints; the runtime, artifact and diff budgets are advisory (see the [enforcement support matrix](contract/enforcement-matrix.yaml)), and a job carrying the artifact budget or a diff limit is dispatched only to a worker that declares enforcing it.
 
 ### Package integration
 - Planned: SRE patch generation constrained to `max_files_changed`, `max_lines_changed`.
@@ -704,7 +704,7 @@ When you install `sre-investigator` later, it should consist of:
 Core stays unchanged because:
 - scheduler already routes by config
 - workflow engine already supports job dispatch + approvals + retries
-- kernel already evaluates capability/risk + applies constraints
+- kernel already evaluates capability/risk + attaches constraints
 - artifact pointers already store evidence
 - audit log already records decisions and run timeline
 

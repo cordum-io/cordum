@@ -145,8 +145,8 @@ and cancellation uses `BusPacket{JobCancel}` on `sys.job.cancel`.
 ## 6) What Is Novel Here (From the Implementation)
 
 1. **Budget-aware contracts at the wire level**: budgets are embedded in
-   `JobRequest` and policy-enforced via `BudgetConstraints` returned by the
-   Safety Kernel. This moves cost and runtime limits into the protocol itself.
+   `JobRequest`, and the Safety Kernel returns them as `BudgetConstraints`; the scheduler applies the runtime, retry and concurrency budgets,
+   and a job with an artifact budget is dispatched only to a worker that declares enforcing it. This moves cost and runtime limits into the protocol itself.
 2. **Capacity-aware routing without a persistent registry**: the scheduler
    relies on live `Heartbeat` packets and an in-memory TTL registry for worker
    state, enabling distributed routing decisions without a backing DB.

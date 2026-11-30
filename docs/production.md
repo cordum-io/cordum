@@ -149,7 +149,7 @@ All Cordum services emit structured JSON logs via `log/slog`. Configure your log
 ## 5) Operational Limits
 
 - Configure pool timeouts and max retries (`config/timeouts.yaml`).
-- Apply policy constraints (max runtime, max retries, artifact sizes).
+- Apply policy constraints (max runtime, max retries, artifact sizes). A job with an artifact-size limit is dispatched only to a worker that declares `enforces.budgets.max_artifact_bytes` (see [Safety policy constraints](operations/safetykernel-constraints.md)).
 - Configure rate limits on the gateway:
 
 | Env Var | Default | Description |
