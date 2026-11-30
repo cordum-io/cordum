@@ -145,6 +145,46 @@ func TestTwoPersonGenericConfigCannotForgeChange(t *testing.T) {
 	require.Equal(t, before, auditPersistRaw(t, mr, "cfg:system:"+policyChangesID))
 }
 
+func TestTwoPersonNullPendingChangesStillPropose(t *testing.T) {
+	setPackSignatureProfile(t, "development")
+	t.Setenv("CORDUM_POLICY_CHANGE_APPROVAL", "on")
+	s, _, _ := newTestGateway(t)
+	storeWriterSeed(t, s, map[string]any{"secops/test": storeWriterSigned(t, policyContent, false)})
+	body := `{"scope":"system","scope_id":"` + policyChangesID + `","data":{"changes":null}}`
+	rec := httptest.NewRecorder()
+	s.handleSetConfig(rec, twoPersonRequest(http.MethodPost, "/api/v1/config", body))
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	doc, err := s.configSvc.Get(context.Background(), configsvc.ScopeSystem, policyChangesID)
+	require.NoError(t, err)
+	require.Contains(t, doc.Data, policyChangesKey)
+	require.Nil(t, doc.Data[policyChangesKey], "the managed-key guard stores the null")
+	_, before, err := s.loadPolicyBundlesWithDoc(context.Background())
+	require.NoError(t, err)
+	rec = httptest.NewRecorder()
+	s.handlePublishPolicyBundles(rec, twoPersonRequest(http.MethodPost, "/api/v1/policy/publish", `{}`))
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	var response map[string]string
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+	doc, err = s.configSvc.Get(context.Background(), configsvc.ScopeSystem, policyChangesID)
+	require.NoError(t, err)
+	require.Contains(t, doc.Data[policyChangesKey], response["change_id"])
+	_, after, err := s.loadPolicyBundlesWithDoc(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, before, after, "proposal must not write system/policy")
+}
+
+func TestTwoPersonCorruptPendingChangesRefused(t *testing.T) {
+	t.Setenv("CORDUM_POLICY_CHANGE_APPROVAL", "on")
+	s, mr, _, _ := auditPersistServer(t)
+	storeWriterSeed(t, s, map[string]any{})
+	require.NoError(t, s.configSvc.Set(context.Background(), &configsvc.Document{
+		Scope: configsvc.ScopeSystem, ScopeID: policyChangesID, Data: map[string]any{policyChangesKey: "corrupt"}}))
+	before := auditPersistKeyspace(t, mr)
+	err := s.commitPolicyBundles(context.Background(), 1, map[string]any{"new": map[string]any{"enabled": true}}, auditPersistEntry("put"))
+	require.ErrorContains(t, err, "invalid pending policy changes")
+	require.Equal(t, before, auditPersistKeyspace(t, mr), "neither pending record, policy nor audit may change")
+}
+
 func TestTwoPersonSensitivity(t *testing.T) {
 	before := map[string]any{"enabled": true, "content": policyContent}
 	for _, tc := range []struct {
