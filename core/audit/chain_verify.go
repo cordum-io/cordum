@@ -109,6 +109,11 @@ type VerifyResult struct {
 // stays bounded on long-running systems.
 const maxRetentionTrimmedGaps = 1000
 
+// maxMissingGaps caps how many missing gap entries one walk emits across all
+// sequence jumps. A jump past the budget still marks the chain compromised;
+// only the per-seq listing stops.
+const maxMissingGaps = 1000
+
 // VerifyOptions narrows a verification walk.
 type VerifyOptions struct {
 	// SinceMs / UntilMs bound the Redis Stream ID range. Zero means no
@@ -197,6 +202,7 @@ func VerifyChain(ctx context.Context, client redis.UniversalClient, streamKey st
 		prevSeq        int64
 		hasPrev        bool
 		hmacUnverified bool
+		missingEmitted int
 	)
 	// Cross-window linkage bootstrap: when the caller asked for a
 	// mid-chain slice (SinceMs > 0), read the single entry immediately
@@ -232,6 +238,9 @@ func VerifyChain(ctx context.Context, client redis.UniversalClient, streamKey st
 		}
 	}
 	for i, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		payload, ok := entry.Values[chainStreamFieldEvent].(string)
 		if !ok {
 			result.Status = VerifyStatusCompromised
@@ -288,8 +297,9 @@ func VerifyChain(ctx context.Context, client redis.UniversalClient, streamKey st
 				result.Gaps = append(result.Gaps, VerifyGap{AtSeq: ev.Seq, Type: GapTypeOutOfOrder})
 			case ev.Seq > prevSeq+1:
 				result.Status = VerifyStatusCompromised
-				for missing := prevSeq + 1; missing < ev.Seq; missing++ {
+				for missing := prevSeq + 1; missing < ev.Seq && missingEmitted < maxMissingGaps; missing++ {
 					result.Gaps = append(result.Gaps, VerifyGap{AtSeq: missing, Type: GapTypeMissing})
+					missingEmitted++
 				}
 			}
 		}

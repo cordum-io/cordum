@@ -229,8 +229,10 @@ tiebreak), so the **most-recently-installed bundle wins**. Reinstall or upgrade 
 pack and its changed rule takes effect even when another co-installed bundle defines
 the same rule id. A missing or unparseable `installed_at` is treated as oldest
 (lowest precedence). Kernel security invariants are applied separately as a security
-floor and are unaffected by this ordering; the snapshot hash depends only on the
-bundle content set (not install order), so reloads stay stable.
+floor and are unaffected by this ordering. The snapshot hash changes when install
+order changes which bundle's rule or default wins. Bundle comments and
+`installed_at` edits that preserve merge order leave the snapshot hash unchanged,
+so reloading unchanged policy keeps the same snapshot.
 
 Policy rules may include **remediations** to suggest safer alternatives:
 
