@@ -14255,6 +14255,9 @@ components:
           - out_of_order
           - hash_mismatch
           - retention_trimmed
+          - hmac_mismatch
+          - hmac_missing
+          - hmac_unverified
       required:
       - at_seq
       - type
@@ -14293,12 +14296,28 @@ components:
           type: integer
           format: int64
           description: Last sequence number observed in the verified range.
+        hmac_activated_seq:
+          type: integer
+          format: int64
+          description: First sequence requiring an HMAC tag; 0 means authentication has not been activated.
+        unauthenticated_events:
+          type: integer
+          description: Number of events in the requested range before authentication activation.
+        integrity:
+          type: string
+          enum:
+          - authenticated
+          - hash_chain_only
+          description: Authentication of the activated portion of the requested range.
       required:
       - status
       - total_events
       - verified_events
       - gaps
       - retention_boundary_seq
+      - hmac_activated_seq
+      - unauthenticated_events
+      - integrity
     RoleDefinition:
       type: object
       properties:

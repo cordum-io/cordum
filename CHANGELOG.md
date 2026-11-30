@@ -16,6 +16,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   at each append, in the store and the cordumctl governance helper (task-f6a68292).
 
 ### Fixed
+- Dashboard audit verification distinguishes authenticated integrity from hash-chain-only linkage, shows events before HMAC activation, and reports missing, mismatched or unavailable signatures without a verified badge. No configuration changes are required.
 
 - Edge agentd: when identical concurrent hook calls share one inline approval, each call's decision event carries the approval_ref, not only the first call's (task-d75a7d59).
 
