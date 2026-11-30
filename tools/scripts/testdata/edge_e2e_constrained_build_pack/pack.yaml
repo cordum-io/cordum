@@ -1,0 +1,21 @@
+apiVersion: cordum.io/v1alpha1
+kind: Pack
+
+# Test-only pack for tools/scripts/edge_fake_hook_e2e.sh gate
+# edge_constrained_build_denied. The gate installs it after cordum-edge-pack
+# and uninstalls it when the gate ends. Never install it anywhere else.
+metadata:
+  id: edge-e2e-constrained-build
+  version: 0.1.0
+  title: Edge E2E constrained build fixture
+  description: Requires approval with a sandbox constraint for hook build commands.
+
+compatibility:
+  protocolVersion: 1
+  minCoreVersion: 0.6.0
+
+overlays:
+  policy:
+    - name: edge-e2e-constrained-build
+      strategy: bundle_fragment
+      path: overlays/policy.fragment.yaml

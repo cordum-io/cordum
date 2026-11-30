@@ -1,0 +1,25 @@
+version: edge-e2e-constrained-build-v0
+# No default_decision: the demo pack's value stays in effect.
+
+rules:
+  # The id is deliberately the demo pack's claude-code.allow-safe-build-test.
+  # This pack is installed after cordum-edge-pack, and a later fragment's rule
+  # replaces an earlier rule with the same id in place, so this rule takes the
+  # demo rule's position (after its denies and approvals). Test commands no
+  # longer match it and fall through to the demo catch-all allow.
+  - id: claude-code.allow-safe-build-test
+    match:
+      topics:
+        - job.edge.action
+      capabilities:
+        - exec.shell
+      risk_tags:
+        - build
+      labels:
+        "command.class": arbitrary_code
+        "command.family": build
+    decision: require_approval
+    reason: "Build commands need approval and must run sandboxed."
+    constraints:
+      sandbox:
+        isolated: true

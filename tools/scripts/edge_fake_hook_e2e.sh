@@ -55,6 +55,9 @@ readonly EXIT_TIMEOUT=124
 # edge_approval_expired      step 9c (Gateway-direct expired terminal state)
 # edge_posttooluse_artifact  step 10 (PostToolUse + artifact pointer recorded)
 # edge_evidence_export       step 11 (export bundle has expected entries)
+# edge_constrained_build_denied step 12, hook mode only (approved `make build`
+#                            with an unenforceable sandbox constraint -> deny,
+#                            build not started; bypass mode logs and skips it)
 #
 # PASS line shape: `PASS <gate>`
 # FAIL line shape: `FAIL <gate>: <reason>`
@@ -588,6 +591,7 @@ AGENTD_URL=""
 AGENTD_STATE_DIR=""
 HOOK_BIN=""
 AGENTD_BIN=""
+CONSTRAINED_PACK_INSTALLED=""
 
 trap_kill_agentd() {
   if [[ -z "${AGENTD_PID}" ]]; then
@@ -610,6 +614,10 @@ cleanup_on_exit() {
   trap - EXIT
   set +e
   trap_kill_agentd
+  if [[ -n "${CONSTRAINED_PACK_INSTALLED}" ]]; then
+    run_cordumctl_pack uninstall "${CONSTRAINED_PACK_ID}" || \
+      log "could not uninstall ${CONSTRAINED_PACK_ID}; remove it by hand"
+  fi
   if want_keep_tmp; then
     [[ -n "${TMP_ROOT}" && -d "${TMP_ROOT}" ]] && log "preserving temp dir: ${TMP_ROOT}"
   else
@@ -941,30 +949,30 @@ install_demo_policy_pack() {
   fi
 
   log "installing/upgrading cordum-edge-pack for tenant ${CORDUM_TENANT_ID}"
+  run_cordumctl_pack install --upgrade ./examples/cordum-edge-pack || \
+    fail "${gate}" "cordum-edge-pack install failed (needs cordumctl or go on PATH)"
+}
+
+# run_cordumctl_pack <pack args...>: `cordumctl pack <args>` against API_BASE
+# for CORDUM_TENANT_ID, via resolve_cordumctl_for_pack_install or else
+# `go run ./cmd/cordumctl`. Returns non-zero on failure and never calls fail,
+# so cleanup_on_exit can use it.
+run_cordumctl_pack() {
   local ctl
+  local -a cmd
   if ctl="$(resolve_cordumctl_for_pack_install)"; then
-    CORDUM_API_KEY="${CORDUM_API_KEY}" \
-      CORDUM_ORG_ID="${CORDUM_TENANT_ID}" \
-      CORDUM_TENANT_ID="${CORDUM_TENANT_ID}" \
-      CORDUM_GATEWAY="${API_BASE}" \
-      CORDUM_TLS_CA="${CORDUM_TLS_CA:-}" \
-      "${ctl}" pack install --upgrade examples/cordum-edge-pack >/dev/null || \
-      fail "${gate}" "cordum-edge-pack install failed via ${ctl}"
-    return 0
+    cmd=("${ctl}")
+  elif have_cmd go; then
+    cmd=(go run ./cmd/cordumctl)
+  else
+    return 1
   fi
-
-  if have_cmd go; then
-    CORDUM_API_KEY="${CORDUM_API_KEY}" \
-      CORDUM_ORG_ID="${CORDUM_TENANT_ID}" \
-      CORDUM_TENANT_ID="${CORDUM_TENANT_ID}" \
-      CORDUM_GATEWAY="${API_BASE}" \
-      CORDUM_TLS_CA="${CORDUM_TLS_CA:-}" \
-      go run ./cmd/cordumctl pack install --upgrade ./examples/cordum-edge-pack >/dev/null || \
-      fail "${gate}" "cordum-edge-pack install failed via go run ./cmd/cordumctl"
-    return 0
-  fi
-
-  fail "${gate}" "cordum-edge-pack must be installed but neither cordumctl nor go is available"
+  CORDUM_API_KEY="${CORDUM_API_KEY}" \
+    CORDUM_ORG_ID="${CORDUM_TENANT_ID}" \
+    CORDUM_TENANT_ID="${CORDUM_TENANT_ID}" \
+    CORDUM_GATEWAY="${API_BASE}" \
+    CORDUM_TLS_CA="${CORDUM_TLS_CA:-}" \
+    "${cmd[@]}" pack "$@" >/dev/null
 }
 
 setup_fixture_paths() {
@@ -2092,6 +2100,148 @@ gate_evidence_export() {
 }
 
 # ---------------------------------------------------------------------------
+# Gate edge_constrained_build_denied (hook mode only).
+#
+# The test-only pack tools/scripts/testdata/edge_e2e_constrained_build_pack
+# makes `make build` require approval with a sandbox constraint. The hook path
+# cannot apply a sandbox, so the retry after approval must still be denied and
+# the build must not start. The script plays Claude Code: it runs the command
+# unless the hook answers permissionDecision "deny", so an empty answer starts
+# it, and a marker file written by the Makefile shows whether it ran. The deny
+# is applied in cordum-agentd, so bypass mode cannot exercise it.
+# ---------------------------------------------------------------------------
+readonly CONSTRAINED_PACK_ID="edge-e2e-constrained-build"
+readonly CONSTRAINED_PACK_DIR="./tools/scripts/testdata/edge_e2e_constrained_build_pack"
+
+# constrained_build_hook <gate> <tool_use_id> <dir> <stdout_file>: PreToolUse
+# Bash `make build` with cwd <dir>, then runs it there unless the hook denied.
+constrained_build_hook() {
+  local gate=$1 tool_use_id=$2 dir=$3 stdout_file=$4
+  local hook_input rc decision
+  hook_input=$(cat <<JSON
+{
+  "hook_event_name": "PreToolUse",
+  "session_id": "${EDGE_SESSION_ID}",
+  "tool_name": "Bash",
+  "tool_use_id": "${tool_use_id}",
+  "tool_input": {
+    "command": "make build"
+  },
+  "cwd": "${dir}"
+}
+JSON
+)
+  rc=$(run_hook pre-tool-use "${hook_input}" "${stdout_file}")
+  if [[ "${rc}" != "0" ]]; then
+    fail "${gate}" "cordum-hook exit ${rc} on PreToolUse Bash make build (${tool_use_id})"
+  fi
+  decision=$(extract_json_file "${stdout_file}" '.hookSpecificOutput.permissionDecision // empty')
+  log_decision "${gate}" "${decision:-none}"
+  if [[ "${decision}" != "deny" ]]; then
+    make -C "${dir}" build >/dev/null 2>&1 || fail "${gate}" "make build failed in ${dir}"
+  fi
+}
+
+constrained_build_policy_active() {
+  local body code decision
+  body='{"tenant":"'"${CORDUM_TENANT_ID}"'","topic":"job.edge.action",'
+  body+='"labels":{"command.class":"arbitrary_code","command.family":"build","hook.tool_name":"Bash"},'
+  body+='"meta":{"capability":"exec.shell","risk_tags":["exec","build"]}}'
+  code=$(curl_request POST "${API_BASE}/api/v1/policy/simulate" "${body}")
+  [[ "${code}" == "200" ]] || return 1
+  decision=$(extract_json '.decision // empty')
+  [[ "${decision}" == "REQUIRE_HUMAN" || "${decision}" == "DECISION_TYPE_REQUIRE_HUMAN" ]]
+}
+
+# constrained_build_deny_recorded <tool_use_id>: a DENY event for that call
+# whose reason names the unenforceable sandbox constraint.
+constrained_build_deny_recorded() {
+  local code count
+  code=$(curl_request GET \
+    "${API_BASE}/api/v1/edge/sessions/${EDGE_SESSION_ID}/events?decision=DENY&limit=200")
+  [[ "${code}" == "200" ]] || return 1
+  count=$(extract_json '[.items[]? | select(.tool_use_id == "'"$1"'" and .decision == "DENY"
+    and ((.decision_reason // "") | test("cannot apply the policy constraint kinds"))
+    and ((.decision_reason // "") | test("sandbox")))] | length')
+  [[ "${count:-0}" -ge 1 ]]
+}
+
+gate_constrained_build_denied() {
+  local gate=edge_constrained_build_denied
+  if want_bypass_hook; then
+    log "${gate}: hook mode only (the deny is applied in cordum-agentd); not run in bypass mode"
+    return 0
+  fi
+
+  local dir="${TMP_ROOT}/constrained_build"
+  local marker="${dir}/build.marker"
+  local control_id="toolu_e2e_build_control_$$" constrained_id="toolu_e2e_build_constrained_$$"
+  mkdir -p "${dir}"
+  printf 'build:\n\techo built > build.marker\n' >"${dir}/Makefile"
+
+  # 1. Positive control: the demo policy allows the build, so it runs.
+  local stdout_control stdout_initial stdout_retry
+  stdout_control=$(mktemp -p "${TMP_ROOT}" hook_build_control.XXXXXX)
+  constrained_build_hook "${gate}" "${control_id}" "${dir}" "${stdout_control}"
+  [[ -f "${marker}" ]] || fail "${gate}" 'positive control: allowed make build did not run'
+  rm -f "${marker}"
+
+  # 2. With the pack installed the build needs approval: denied, nothing runs.
+  run_cordumctl_pack install --upgrade "${CONSTRAINED_PACK_DIR}" || \
+    fail "${gate}" "${CONSTRAINED_PACK_ID} install failed"
+  CONSTRAINED_PACK_INSTALLED=1
+  retry_until "$((CORDUM_EDGE_E2E_TIMEOUT * 2))" 0.5 "${gate}" \
+    'policy simulate never returned require_approval for the build action' \
+    constrained_build_policy_active
+  stdout_initial=$(mktemp -p "${TMP_ROOT}" hook_build_initial.XXXXXX)
+  constrained_build_hook "${gate}" "${constrained_id}" "${dir}" "${stdout_initial}"
+  assert_json_file "${gate}" "${stdout_initial}" \
+    '.hookSpecificOutput.permissionDecision == "deny"' 'constrained build not denied before approval'
+  [[ ! -e "${marker}" ]] || fail "${gate}" 'make build ran before approval'
+  local reason approval_ref
+  reason=$(extract_json_file "${stdout_initial}" '.hookSpecificOutput.permissionDecisionReason')
+  approval_ref=$(printf '%s' "${reason}" | sed -n 's/.*approval_ref=\(edge_appr_[A-Za-z0-9_-]\{1,\}\).*/\1/p' | head -1)
+  [[ -n "${approval_ref}" ]] || fail "${gate}" 'no approval_ref in the hook reason'
+  log "approval_ref=${approval_ref}"
+
+  # 3. A distinct approver approves, as in gate_approval_flow_hook.
+  local code
+  local saved_headers=("${AUTH_HEADERS[@]}")
+  AUTH_HEADERS=(
+    -H "X-API-Key: ${CORDUM_APPROVER_API_KEY}"
+    -H "X-Tenant-ID: ${CORDUM_TENANT_ID}"
+    -H "X-Principal-Id: edge-fake-hook-e2e-approver-$$"
+  )
+  code=$(curl_request POST "${API_BASE}/api/v1/edge/approvals/${approval_ref}/approve" \
+    '{"reason":"edge_fake_hook_e2e constrained build approval"}')
+  AUTH_HEADERS=("${saved_headers[@]}")
+  log_http "${gate}" POST "/api/v1/edge/approvals/${approval_ref}/approve" "${code}"
+  assert_http_status "${gate}" "${code}" "200" "POST approval approve"
+
+  # 4. Retry the same call: the sandbox constraint cannot be applied here, so
+  # it is denied and the build does not start.
+  stdout_retry=$(mktemp -p "${TMP_ROOT}" hook_build_retry.XXXXXX)
+  constrained_build_hook "${gate}" "${constrained_id}" "${dir}" "${stdout_retry}"
+  assert_json_file "${gate}" "${stdout_retry}" \
+    '.hookSpecificOutput.permissionDecision == "deny"' 'approved constrained build not denied'
+  assert_json_file "${gate}" "${stdout_retry}" \
+    '(.hookSpecificOutput.permissionDecisionReason | tostring) as $r | ($r | test("cannot apply the policy constraint kinds")) and ($r | test("sandbox"))' \
+    'retry reason does not name the unenforceable sandbox constraint'
+  [[ ! -e "${marker}" ]] || fail "${gate}" 'make build ran after approval despite the constraint'
+  retry_until "$((CORDUM_EDGE_E2E_TIMEOUT * 2))" 0.5 "${gate}" \
+    'no DENY event naming the sandbox constraint for the retry' \
+    constrained_build_deny_recorded "${constrained_id}"
+
+  code=$(curl_request GET "${API_BASE}/api/v1/edge/approvals/${approval_ref}")
+  log "approval ${approval_ref} final status (not asserted): $(extract_json '.status // "unknown"')"
+
+  run_cordumctl_pack uninstall "${CONSTRAINED_PACK_ID}" || \
+    fail "${gate}" "${CONSTRAINED_PACK_ID} uninstall failed"
+  CONSTRAINED_PACK_INSTALLED=""
+  pass "${gate}"
+}
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 main() {
@@ -2168,6 +2318,7 @@ main() {
   gate_approval_expired
   gate_posttooluse_artifact
   gate_evidence_export
+  gate_constrained_build_denied
 }
 
 main "$@"
