@@ -50,7 +50,7 @@ func policyChangeSensitive(current, next map[string]any) bool {
 			after, exists := next[id]
 			oldBundle, _ := before.(map[string]any)
 			newBundle, _ := after.(map[string]any)
-			if !((existed && policybundles.BundleEnabled(oldBundle)) || (exists && policybundles.BundleEnabled(newBundle))) {
+			if (!existed || !policybundles.BundleEnabled(oldBundle)) && (!exists || !policybundles.BundleEnabled(newBundle)) {
 				continue
 			}
 			if !sameConfigJSON(policyChangeContent(before), policyChangeContent(after)) {
