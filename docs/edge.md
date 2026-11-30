@@ -35,8 +35,8 @@ umbrella.
 
 - **Tenant:** isolation boundary for all `/api/v1/edge/*` routes.
 - **Principal:** human or service identity that starts or requests the action.
-- **EdgeSession:** one governed agent session with policy mode/snapshot,
-  heartbeat, lifecycle, and dashboard metadata.
+- **EdgeSession:** one governed agent session with policy mode/snapshot, heartbeat, lifecycle, dashboard metadata,
+  and server-derived assurance state (see [session API](edge/api.md#sessions); evidence: `TestDeriveAssuranceStateCombinations`, `TestEdgeSessionAssuranceStaleHeartbeat`).
 - **AgentExecution:** one agent process within a session, including product,
   version, repo/cwd metadata, trace IDs, and terminal status.
 - **AgentActionEvent:** ordered evidence for hook receipt, evaluate, decision,

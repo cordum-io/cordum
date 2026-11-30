@@ -321,6 +321,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - `cordumctl` treats a `.env` line holding only `export` as Docker Compose does: the line defines nothing, and the rest of the file is read.
 
 ### Documentation
+- Docs: describe server-derived Edge session assurance states, heartbeat-read failures and session SIEM evidence without implying executor enforcement (task-56436a3e).
 
 - Docs: clarify async output quarantine's first-release limit and the snapshot binding required to repair an approved job (task-2af674a9).
 

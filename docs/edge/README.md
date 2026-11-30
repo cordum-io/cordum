@@ -39,7 +39,7 @@ identifiers within Edge, not a separate product namespace.
 | --- | --- | --- |
 | Tenant | Isolation boundary for all Edge APIs and evidence. | Existing Gateway auth plus `X-Tenant-ID`. |
 | Principal | Human/service identity that started or requested the action. | `principal_id` on sessions, executions, approvals, and audit. |
-| EdgeSession | One governed agent session. | lifecycle, policy mode/snapshot, dashboard URL, heartbeat/end state. |
+| EdgeSession | One governed agent session. | lifecycle, policy mode/snapshot, dashboard URL, heartbeat/end state, server-derived assurance state (see [session API](api.md#sessions); evidence: `TestDeriveAssuranceStateCombinations`, `TestEdgeSessionAssuranceStaleHeartbeat`). |
 | AgentExecution | One agent process or execution within the session. | agent product/version, cwd/repo metadata, trace IDs, end status. |
 | AgentActionEvent | Ordered action evidence. | hook layer/kind, decision, hashes, approval ref, artifact pointer metadata. |
 | Approval | Human decision for a `REQUIRE_APPROVAL` action. | approval ref, requester/reviewer, status, hashes, bounded notes. |

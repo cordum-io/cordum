@@ -194,7 +194,7 @@ errors, or copied into audit `extra`.
 
 | Event type | Builder / source | Severity source |
 | --- | --- | --- |
-| `edge.session_started` | `SIEMEventForSessionStarted` | `INFO`. |
+| `edge.session_started` | `SIEMEventForSessionStarted`; both `edge.session_started` and `edge.session_ended` carry `assurance_state` in `extra` when set (evidence: `TestSIEMEventForSessionAssuranceState`, `TestEdgeSessionAssuranceEndedIsStale`). | `INFO`. |
 | `edge.session_ended` | `SIEMEventForSessionEnded` | `INFO`; `HIGH` for failed/degraded sessions. |
 | `edge.execution_started` | `SIEMEventForExecutionStarted` | `INFO`. |
 | `edge.execution_ended` | `SIEMEventForExecutionEnded` | `INFO`, `MEDIUM`, or `HIGH` by terminal status. |
