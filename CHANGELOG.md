@@ -322,6 +322,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Documentation
 
+- Docs: clarify async output quarantine's first-release limit and the snapshot binding required to repair an approved job (task-2af674a9).
+
 - Pack policy snapshots: correct `docs/pack.md` to describe install-order changes
   that change the winning rule or default, and stability for bundle comments and
   `installed_at` edits that preserve merge order (task-b4eaa1d5).

@@ -206,6 +206,15 @@ expired / consumed / args_mismatch / policy_mismatch / self_approval /
 cross_tenant / not_found) surface as JSON-RPC `-32096` with
 `error.data.kind` carrying the typed conflict family.
 
+The consume path is wired only when `mcp.policy_gate_enabled=true`; the
+`mcp.policy_gate wired` boot line reports it as `approval_hold_active`.
+With the flag off, the registry's `RequiresApproval` gate still holds the
+call and replies `-32099` with an `approval_ref`, but nothing consumes the
+ref: a retry that carries `_approval_ref` is held as a new call and gets a new
+approval. Without the flag, retry with the same args and no
+`_approval_ref`; once the approval is approved, that retry claims it and
+runs the call once.
+
 A `/mcp/message` POST
 that names no MCP session (a `"type": "http"` client) runs in its own
 one-shot Edge session. The claim therefore binds to the approval's own
