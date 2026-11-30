@@ -63,6 +63,7 @@ type BufferedExporter struct {
 	ch       chan SIEMEvent
 	done     chan struct{}
 	wg       sync.WaitGroup
+	batch    []SIEMEvent // Owned by loop; tests read only after Close returns.
 
 	closeOnce sync.Once
 	closeErr  error
@@ -201,17 +202,18 @@ func (b *BufferedExporter) loop() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	batch := make([]SIEMEvent, 0, b.batchSize)
+	b.batch = make([]SIEMEvent, 0, b.batchSize)
 	ticker := time.NewTicker(b.flushInterval)
 	defer ticker.Stop()
 
 	flush := func(ctx context.Context) {
-		if len(batch) == 0 {
+		if len(b.batch) == 0 {
 			return
 		}
-		toSend := make([]SIEMEvent, len(batch))
-		copy(toSend, batch)
-		batch = batch[:0]
+		toSend := make([]SIEMEvent, len(b.batch))
+		copy(toSend, b.batch)
+		clear(b.batch)
+		b.batch = b.batch[:0]
 		b.exportWithRetry(ctx, toSend)
 	}
 
@@ -222,14 +224,14 @@ func (b *BufferedExporter) loop() {
 				flush(ctx)
 				return
 			}
-			batch = append(batch, ev)
-			if len(batch) >= b.batchSize {
+			b.batch = append(b.batch, ev)
+			if len(b.batch) >= b.batchSize {
 				flush(ctx)
 			}
 		case <-ticker.C:
 			flush(ctx)
 		case <-b.done:
-			b.drainQueuedEvents(&batch, flush)
+			b.drainQueuedEvents(&b.batch, flush)
 			return
 		}
 	}
