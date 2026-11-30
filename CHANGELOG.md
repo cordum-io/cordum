@@ -336,6 +336,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Breaking changes
 
+- `PUT /api/v1/policy/shadows/{id}` uses the same candidate validation as
+  bundle PUT. Content that parses but fails validation, such as an invalid
+  or unsafe pattern, now returns 400 `POLICY_VALIDATION_FAILED` and stores
+  nothing. Shadows stored earlier are not re-validated. No configuration
+  needs review (task-f7d6c906).
+
 - Approval decisions require a writable policy audit log (config-service Redis).
   Rejecting a job returns 500 and leaves it awaiting approval if its audit entry
   cannot be stored. Edge approve and reject store a policy audit entry with
