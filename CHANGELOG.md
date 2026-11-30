@@ -17,6 +17,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Edge agentd: when identical concurrent hook calls share one inline approval, each call's decision event carries the approval_ref, not only the first call's (task-d75a7d59).
+
 - Audit chain verification lists at most 1,000 `missing` gap entries per walk while keeping the `compromised` verdict, and stops when its request context is cancelled (task-f52688f1).
 
 - API-key issuance, worker credential issuance/rotation, and generic config writes
