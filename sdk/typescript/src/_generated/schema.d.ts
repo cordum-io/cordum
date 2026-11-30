@@ -2672,6 +2672,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/policy/changes/{id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve and activate a pending policy change
+         * @description The approver needs policy.approve and must not share the author's principal or API key (403 `self_approval_denied`; the change stays pending). A change that is not pending (`policy_change_not_pending`) or whose base revision is stale (`POLICY_VERSION_CONFLICT`) answers 409 and nothing is applied. The approval is audited before activation.
+         */
+        post: operations["approvePolicyChange"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/policy/evaluate": {
         parameters: {
             query?: never;
@@ -5737,6 +5757,21 @@ export interface components {
             /** Format: date-time */
             updated_at?: string;
         };
+        PolicyChangeActivated: {
+            change_id: string;
+            /** @description Snapshot of the activated bundles; empty when there are none. */
+            snapshot_after: string;
+            /** @description Snapshot of the replaced bundles; empty when there were none. */
+            snapshot_before: string;
+            /** @enum {string} */
+            status: "activated";
+        };
+        PolicyChangePending: {
+            /** @description Id to pass to approvePolicyChange. */
+            change_id: string;
+            /** @enum {string} */
+            status: "pending_approval";
+        };
         PolicyCheckRequest: {
             capability?: string;
             context?: {
@@ -6817,6 +6852,15 @@ export interface components {
             };
             content: {
                 "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description Accepted, not applied. The write changes an enabled policy bundle and this deployment requires independent approval (CORDUM_POLICY_CHANGE_APPROVAL, on by default in the production profile). Nothing is active yet: a different principal activates the change with approvePolicyChange. */
+        PolicyChangePending: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["PolicyChangePending"];
             };
         };
         /** @description Too many requests — rate limit exceeded */
@@ -12710,6 +12754,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyBundleDetail"];
                 };
             };
+            202: components["responses"]["PolicyChangePending"];
             /** @description Policy bundle validation failed. Stable error `code`: `POLICY_VALIDATION_FAILED`. */
             400: {
                 headers: {
@@ -12747,6 +12792,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            202: components["responses"]["PolicyChangePending"];
             /** @description Policy bundle deleted */
             204: {
                 headers: {
@@ -12957,6 +13003,37 @@ export interface operations {
             500: components["responses"]["InternalServerError"];
         };
     };
+    approvePolicyChange: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Tenant isolation header (required on all protected routes). */
+                "X-Tenant-ID": components["parameters"]["TenantID"];
+            };
+            path: {
+                /** @description Pending change ID returned when the change was proposed. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Change approved and active */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyChangeActivated"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
     evaluatePolicy: {
         parameters: {
             query?: never;
@@ -13069,6 +13146,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyGlobalDocument"];
                 };
             };
+            202: components["responses"]["PolicyChangePending"];
             /** @description Global policy section or content validation failed. Stable error `code`: `POLICY_VALIDATION_FAILED`. */
             400: {
                 headers: {
@@ -13153,6 +13231,7 @@ export interface operations {
                     "application/json": components["schemas"]["OutputRuleToggleResult"];
                 };
             };
+            202: components["responses"]["PolicyChangePending"];
             /** @description The rule id is empty or `enabled` is missing. Stable error `code`: `POLICY_VALIDATION_FAILED`. A body that is not valid JSON, or that has a field other than `enabled`, gets `code` `invalid_json`. */
             400: {
                 headers: {
@@ -13256,6 +13335,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicySnapshot"];
                 };
             };
+            202: components["responses"]["PolicyChangePending"];
             /** @description Policy publish validation failed. Stable error `code`: `POLICY_VALIDATION_FAILED`. */
             400: {
                 headers: {
@@ -13334,6 +13414,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicySnapshot"];
                 };
             };
+            202: components["responses"]["PolicyChangePending"];
             /** @description Policy rollback validation failed. Stable error `code`: `POLICY_VALIDATION_FAILED`. */
             400: {
                 headers: {
@@ -13781,6 +13862,7 @@ export interface operations {
                     "application/json": components["schemas"]["VelocityRule"];
                 };
             };
+            202: components["responses"]["PolicyChangePending"];
             /** @description Velocity rule validation failed. Stable error `code`: `VELOCITY_RULE_INVALID`. */
             400: {
                 headers: {
@@ -13831,6 +13913,7 @@ export interface operations {
                     "application/json": components["schemas"]["VelocityRule"];
                 };
             };
+            202: components["responses"]["PolicyChangePending"];
             /** @description Velocity rule validation failed. Stable error `code`: `VELOCITY_RULE_INVALID`. */
             400: {
                 headers: {
@@ -13868,6 +13951,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            202: components["responses"]["PolicyChangePending"];
             /** @description Velocity rule deleted */
             204: {
                 headers: {
@@ -15839,6 +15923,7 @@ export enum ApiPaths {
     getPolicyShadowResultsTimeseries = "/api/v1/policy/shadows/{id}/results/timeseries",
     publishPolicy = "/api/v1/policy/publish",
     rollbackPolicy = "/api/v1/policy/rollback",
+    approvePolicyChange = "/api/v1/policy/changes/{id}/approve",
     getPolicyAudit = "/api/v1/policy/audit",
     getConfig = "/api/v1/config",
     setConfig = "/api/v1/config",

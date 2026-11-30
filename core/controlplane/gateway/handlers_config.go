@@ -36,6 +36,8 @@ func managedConfigKey(scope configsvc.Scope, scopeID string) string {
 		return packs.PolicyConfigKey
 	case packs.PackRegistryID:
 		return "installed"
+	case policyChangesID:
+		return policyChangesKey
 	case policybundles.PolicyAuditID:
 		return policybundles.PolicyAuditKey
 	default:
@@ -191,6 +193,8 @@ func (s *server) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 				msg = "system/packs installed is written only by the pack install and uninstall APIs"
 			case policybundles.PolicyAuditID:
 				msg = "system/policy_audit entries are written only by the audit append API"
+			case policyChangesID:
+				msg = "pending policy changes are written only by the policy change API"
 			}
 			slog.Warn("config managed key refused", "scope", scopeStr, "scope_id", scopeID, "key", managedConfigKey(scope, scopeID), "actor", policybundles.PolicyActorID(r))
 			// Refusal record: the answer is already non-2xx, so a lost entry is only logged (ERROR).

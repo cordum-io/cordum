@@ -23,6 +23,7 @@ import type {
 
 import type {
   BadRequestResponse,
+  ConflictResponse,
   CreateBundleSnapshotBody,
   EdgeConflictResponse,
   Error,
@@ -48,6 +49,8 @@ import type {
   PolicyAnalyticsBody,
   PolicyAuditEnvelope,
   PolicyBundleDetail,
+  PolicyChangeActivated,
+  PolicyChangePendingResponse,
   PolicyCheckRequest,
   PolicyCheckResponse,
   PolicyGlobalDocument,
@@ -848,7 +851,7 @@ export const upsertOutputRule = (
   outputRuleToggleRequest: OutputRuleToggleRequest,
   signal?: AbortSignal,
 ) => {
-  return apiClient<OutputRuleToggleResult>({
+  return apiClient<OutputRuleToggleResult | PolicyChangePendingResponse>({
     url: `/api/v1/policy/output/rules/${id}`,
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -1101,7 +1104,7 @@ export const updatePolicyGlobal = (
   updatePolicyGlobalRequest: UpdatePolicyGlobalRequest,
   signal?: AbortSignal,
 ) => {
-  return apiClient<PolicyGlobalDocument>({
+  return apiClient<PolicyGlobalDocument | PolicyChangePendingResponse>({
     url: `/api/v1/policy/global`,
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -1515,7 +1518,7 @@ export const updatePolicyBundle = (
   updatePolicyBundleRequest: UpdatePolicyBundleRequest,
   signal?: AbortSignal,
 ) => {
-  return apiClient<PolicyBundleDetail>({
+  return apiClient<PolicyBundleDetail | PolicyChangePendingResponse>({
     url: `/api/v1/policy/bundles/${id}`,
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -1614,7 +1617,7 @@ export const useUpdatePolicyBundle = <
  * @summary Delete a policy bundle
  */
 export const deletePolicyBundle = (id: string, signal?: AbortSignal) => {
-  return apiClient<void>({
+  return apiClient<PolicyChangePendingResponse | void>({
     url: `/api/v1/policy/bundles/${id}`,
     method: "DELETE",
     signal,
@@ -3350,7 +3353,7 @@ export const publishPolicy = (
   publishPolicyRequest: PublishPolicyRequest,
   signal?: AbortSignal,
 ) => {
-  return apiClient<PolicySnapshot>({
+  return apiClient<PolicySnapshot | PolicyChangePendingResponse>({
     url: `/api/v1/policy/publish`,
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -3437,7 +3440,7 @@ export const rollbackPolicy = (
   rollbackPolicyRequest: RollbackPolicyRequest,
   signal?: AbortSignal,
 ) => {
-  return apiClient<PolicySnapshot>({
+  return apiClient<PolicySnapshot | PolicyChangePendingResponse>({
     url: `/api/v1/policy/rollback`,
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -3524,6 +3527,107 @@ export const useRollbackPolicy = <
   TContext
 > => {
   return useMutation(getRollbackPolicyMutationOptions(options), queryClient);
+};
+/**
+ * The approver needs policy.approve and must not share the author's principal or API key (403 `self_approval_denied`; the change stays pending). A change that is not pending (`policy_change_not_pending`) or whose base revision is stale (`POLICY_VERSION_CONFLICT`) answers 409 and nothing is applied. The approval is audited before activation.
+ * @summary Approve and activate a pending policy change
+ */
+export const approvePolicyChange = (id: string, signal?: AbortSignal) => {
+  return apiClient<PolicyChangeActivated>({
+    url: `/api/v1/policy/changes/${id}/approve`,
+    method: "POST",
+    signal,
+  });
+};
+
+export const getApprovePolicyChangeMutationKey = () =>
+  ["approvePolicyChange"] as const;
+
+export const getApprovePolicyChangeMutationOptions = <
+  TError =
+    | UnauthorizedResponse
+    | ForbiddenResponse
+    | NotFoundResponse
+    | ConflictResponse
+    | InternalServerErrorResponse,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof approvePolicyChange>>,
+    TError,
+    ApprovePolicyChangeMutationVariables,
+    TContext
+  >;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof approvePolicyChange>>,
+  TError,
+  ApprovePolicyChangeMutationVariables,
+  TContext
+> => {
+  const mutationKey = getApprovePolicyChangeMutationKey();
+  const { mutation: mutationOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey } };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof approvePolicyChange>>,
+    ApprovePolicyChangeMutationVariables
+  > = (props) => {
+    const { id } = props ?? {};
+
+    return approvePolicyChange(id);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ApprovePolicyChangeMutationResult = NonNullable<
+  Awaited<ReturnType<typeof approvePolicyChange>>
+>;
+
+export type ApprovePolicyChangeMutationError =
+  | UnauthorizedResponse
+  | ForbiddenResponse
+  | NotFoundResponse
+  | ConflictResponse
+  | InternalServerErrorResponse;
+export type ApprovePolicyChangeMutationVariables = { id: string };
+
+/**
+ * @summary Approve and activate a pending policy change
+ */
+export const useApprovePolicyChange = <
+  TError =
+    | UnauthorizedResponse
+    | ForbiddenResponse
+    | NotFoundResponse
+    | ConflictResponse
+    | InternalServerErrorResponse,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof approvePolicyChange>>,
+      TError,
+      ApprovePolicyChangeMutationVariables,
+      TContext
+    >;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof approvePolicyChange>>,
+  TError,
+  ApprovePolicyChangeMutationVariables,
+  TContext
+> => {
+  return useMutation(
+    getApprovePolicyChangeMutationOptions(options),
+    queryClient,
+  );
 };
 /**
  * Returns a filtered, paginated list of policy audit events. Filters
@@ -3991,7 +4095,7 @@ export const createVelocityRule = (
   velocityRule: VelocityRule,
   signal?: AbortSignal,
 ) => {
-  return apiClient<VelocityRule>({
+  return apiClient<VelocityRule | PolicyChangePendingResponse>({
     url: `/api/v1/policy/velocity-rules`,
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -4245,7 +4349,7 @@ export const updateVelocityRule = (
   velocityRule: VelocityRule,
   signal?: AbortSignal,
 ) => {
-  return apiClient<VelocityRule>({
+  return apiClient<VelocityRule | PolicyChangePendingResponse>({
     url: `/api/v1/policy/velocity-rules/${id}`,
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -4347,7 +4451,7 @@ export const useUpdateVelocityRule = <
  * @summary Delete a velocity rule
  */
 export const deleteVelocityRule = (id: string, signal?: AbortSignal) => {
-  return apiClient<void>({
+  return apiClient<PolicyChangePendingResponse | void>({
     url: `/api/v1/policy/velocity-rules/${id}`,
     method: "DELETE",
     signal,

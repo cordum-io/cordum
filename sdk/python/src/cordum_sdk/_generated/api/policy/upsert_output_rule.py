@@ -46,6 +46,9 @@ def _parse_response(
         response_200 = OutputRuleToggleResult.from_dict(response.json())
 
         return response_200
+    if response.status_code == 202:
+        response_202 = cast(Any, None)
+        return response_202
     if response.status_code == 400:
         response_400 = Error.from_dict(response.json())
 
