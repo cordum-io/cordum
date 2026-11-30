@@ -29,6 +29,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   still complete with their existing success statuses when evidence storage fails,
   but report `Cordum-Audit-Status: unavailable`. No configuration change is required.
 
+- Edge approvals: a program named by a path is bound only when the hook hashed the file exactly as written (task-d640f7fc).
+
 - Docs: distinguish replay admission from completion and bound processed-marker and lease guarantees; neither promises exactly-once external effects.
 
 - Approval repair binds the full policy identity: an approved job sent back to
