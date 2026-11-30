@@ -41,7 +41,17 @@ Worker -> sys.job.result -> Scheduler.handleJobResult
 Operational characteristics from current scheduler code:
 
 - sync checks are fail-open on checker error/unavailable (result flow continues)
-- async checks are best-effort and non-blocking
+- async checks run in the background and do not block the result; when the
+  async check itself fails they quarantine by default (see 3.2)
+- an async `REDACT` is recorded on the output safety record but does not
+  replace the result, which stays readable
+- an async `QUARANTINE` runs after the job is `SUCCEEDED` and its result is
+  already readable; it moves the job to `OUTPUT_QUARANTINED` retroactively
+  and does not prevent the first release
+- the sync metadata check carries no result content (`includeContent=false`);
+  a sync `QUARANTINE` or `DENY` prevents `SUCCEEDED`, while a sync `REDACT`
+  replaces the result pointer with the redacted pointer (or quarantines if
+  no redacted pointer is available)
 - output safety record is persisted for API/dashboard retrieval
 
 ## 3. Enabling Output Scanning
@@ -65,6 +75,11 @@ The two phases handle a checker error differently:
 
 Output-check outage outcomes are not measured; see [failure and partition behavior](contract/failure-behavior.md#scope-and-operator-modes).
 
+`output_policy.fail_mode` in the safety policy does not change any of this.
+Its only effect is on whether `output_rules` run: they run when
+`output_policy.enabled` is `true`, or when `enabled` is `false` or omitted and
+`fail_mode` is unset (legacy policies).
+
 ### 3.3 Per-topic override pattern
 
 Per-topic control is expressed in `output_rules[].match.topics` using topic globs.
@@ -87,12 +102,15 @@ output_rules:
 
 ### 3.4 Default rule set in `config/safety.yaml`
 
-Cordum ships a baseline output rule set (disabled by default through `output_policy.enabled: false`):
+Cordum ships a baseline output rule set, turned on in the policy with
+`output_policy.enabled: true` (and `fail_mode: closed`, which has no runtime
+effect, see 3.2). The scheduler sends results to these rules only when
+`OUTPUT_POLICY_ENABLED=true` (section 3.1).
 
 | Rule ID | Default state | Match intent | Decision | Severity |
 | --- | --- | --- | --- | --- |
 | `output-secret-leak` | enabled | Secret scanners on `job.*` output | `quarantine` | `critical` |
-| `output-pii-leak` | disabled | PII scanners on `job.*` output | `quarantine` | `high` |
+| `output-pii-leak` | enabled | PII scanners on outbound topics only (`job.mkt-authority.*`, `job.mkt-pipeline.*`, `job.demo-*`, `job.b2b.vendor-email`, `job.b2b.procurement-pay`) | `quarantine` | `high` |
 | `output-injection-detected` | enabled | Injection scanners on `job.*` output | `quarantine` | `high` |
 | `output-size-limit` | enabled | Outputs larger than 10 MiB (`output_size_gt`) | `quarantine` | `medium` |
 | `output-error-secret-leak` | enabled | Secret scanners when `has_error: true` | `quarantine` | `high` |
@@ -239,7 +257,7 @@ Operator remediation:
 
 ## 7. Scanner Pattern Definitions (`config/output_scanners.yaml`)
 
-Cordum ships scanner definitions in `config/output_scanners.yaml`. Safety Kernel loads this file at startup and falls back to built-in scanners if parsing fails.
+Cordum ships scanner definitions in `config/output_scanners.yaml`. Safety Kernel loads this file at startup and falls back to built-in scanners if parsing fails. When scanner names normalize to the same key, the lexically last raw name that compiles is installed. Policy snapshots cover the installed definitions, so keep this file identical on every kernel replica (`TestPolicyIdentityScannerNamePrecedence` and `TestPolicyIdentityScannerTracksInstalledWinner` in `core/controlplane/safetykernel/policy_identity_scanners_test.go`).
 
 ```yaml
 version: v1
@@ -369,7 +387,7 @@ If quarantine is valid and you want to keep the item handled in DLQ workflow:
 | `SAFETY_KERNEL_INSECURE` | scheduler + gateway | Allows insecure transport in non-production/testing scenarios. |
 | `SAFETY_KERNEL_TLS_CERT` | safety kernel server | Server certificate path for TLS listener. |
 | `SAFETY_KERNEL_TLS_KEY` | safety kernel server | Server key path for TLS listener. |
-| `OUTPUT_SCANNERS_PATH` | safety kernel server | Optional path to scanner regex definitions (`config/output_scanners.yaml` by default). |
+| `OUTPUT_SCANNERS_PATH` | safety kernel server | Optional path to scanner regex definitions (`config/output_scanners.yaml` by default); policy snapshots cover installed definitions, so keep the file identical on every kernel replica. |
 | `SAFETY_POLICY_PATH` | safety kernel | Local policy bundle path (includes `output_rules`). |
 | `SAFETY_POLICY_URL` | safety kernel | Remote policy URL (overrides path when set). |
 | `SAFETY_POLICY_URL_ALLOWLIST` | safety kernel | Comma-separated allowed hosts for policy URL fetch. |

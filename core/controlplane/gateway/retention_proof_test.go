@@ -87,7 +87,7 @@ func TestRetentionProofDIC48(t *testing.T) {
 // TestRetentionProofDIC05 is cited by docs/contract/deletion-proofs.md. The
 // policy audit log cfg:system:policy_audit keeps the newest 500 entries, so
 // 500 newer entries push the marker out while the key stays. The SIEM fan-out
-// (auditExporter) is nil here; exported copies are outside this proof.
+// (auditExporter) is nil here; see docs/contract/deletion-proofs.md's SIEM exports note.
 func TestRetentionProofDIC05(t *testing.T) {
 	_, client, marker := servicesRetentionFixture(t)
 	ctx := context.Background()
@@ -116,7 +116,7 @@ func TestRetentionProofDIC05(t *testing.T) {
 // mcp:approvals:idx:<tenant>:<agent>:<tool>:<hash> both expire after the
 // request TTL plus 1m; Resolve keeps the record's remaining TTL. The proof
 // installs no audit hook; in production the hook sends the request's fields to
-// auditExporter, and exported copies are outside this proof.
+// auditExporter; see docs/contract/deletion-proofs.md's SIEM exports note.
 func TestRetentionProofDIC46(t *testing.T) {
 	mr, client, marker := servicesRetentionFixture(t)
 	ctx := context.Background()

@@ -20,6 +20,7 @@ from .audit_events_envelope import AuditEventsEnvelope
 from .audit_verify_gap import AuditVerifyGap
 from .audit_verify_gap_type import AuditVerifyGapType
 from .audit_verify_result import AuditVerifyResult
+from .audit_verify_result_integrity import AuditVerifyResultIntegrity
 from .audit_verify_result_status import AuditVerifyResultStatus
 from .auth_config import AuthConfig
 from .auth_config_oidc_group_role_mapping import AuthConfigOidcGroupRoleMapping
@@ -387,6 +388,10 @@ from .policy_audit_entry_extra_type_0 import PolicyAuditEntryExtraType0
 from .policy_audit_envelope import PolicyAuditEnvelope
 from .policy_bundle_detail import PolicyBundleDetail
 from .policy_bundle_summary import PolicyBundleSummary
+from .policy_change_activated import PolicyChangeActivated
+from .policy_change_activated_status import PolicyChangeActivatedStatus
+from .policy_change_pending import PolicyChangePending
+from .policy_change_pending_status import PolicyChangePendingStatus
 from .policy_check_request import PolicyCheckRequest
 from .policy_check_request_context import PolicyCheckRequestContext
 from .policy_check_request_labels import PolicyCheckRequestLabels
@@ -562,6 +567,7 @@ __all__ = (
     "AuditVerifyGap",
     "AuditVerifyGapType",
     "AuditVerifyResult",
+    "AuditVerifyResultIntegrity",
     "AuditVerifyResultStatus",
     "AuthConfig",
     "AuthConfigOidcGroupRoleMapping",
@@ -889,6 +895,10 @@ __all__ = (
     "PolicyAuditEnvelope",
     "PolicyBundleDetail",
     "PolicyBundleSummary",
+    "PolicyChangeActivated",
+    "PolicyChangeActivatedStatus",
+    "PolicyChangePending",
+    "PolicyChangePendingStatus",
     "PolicyCheckRequest",
     "PolicyCheckRequestContext",
     "PolicyCheckRequestLabels",

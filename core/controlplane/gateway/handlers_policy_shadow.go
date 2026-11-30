@@ -10,7 +10,6 @@ import (
 	"github.com/cordum/cordum/core/audit"
 	"github.com/cordum/cordum/core/controlplane/gateway/auth"
 	"github.com/cordum/cordum/core/controlplane/gateway/policybundles"
-	"github.com/cordum/cordum/core/infra/config"
 	"github.com/cordum/cordum/core/policyshadow"
 )
 
@@ -56,10 +55,9 @@ func (s *server) handlePutPolicyShadow(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, "content required")
 		return
 	}
-	// Validate via the same path handlePutPolicyBundle uses — a malformed
-	// shadow would panic the kernel's dual-eval. Keep the error body
-	// identical so existing clients handle both endpoints the same way.
-	if _, err := config.ParseSafetyPolicy([]byte(content)); err != nil {
+	// Use the same candidate validation as handlePutPolicyBundle while
+	// preserving the shadow endpoint's existing error prefix.
+	if err := validatePolicyBundleCandidate(bundleID, content); err != nil {
 		writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, fmt.Sprintf("invalid policy content: %v", err))
 		return
 	}

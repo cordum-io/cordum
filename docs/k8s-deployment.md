@@ -106,7 +106,7 @@ containers:
 
 ### ServiceAccount
 
-All pods use a dedicated `cordum` ServiceAccount with `automountServiceAccountToken: false`. No Cordum service needs Kubernetes API access, so the API token is not mounted into pods. This follows the principle of least privilege — compromised containers cannot access the K8s API or read cluster secrets.
+The shipped `deploy/k8s/base.yaml` sets the dedicated `cordum` ServiceAccount and its pod specs to `automountServiceAccountToken: false`. This disables automatic ServiceAccount token mounting in those manifests; it is not a deployment-wide Kubernetes API or secret-access guarantee ([CLM-067, supported configuration](contract/claims.yaml)).
 
 If a future service needs K8s API access (e.g., for leader election), create a separate ServiceAccount with a scoped Role/RoleBinding.
 

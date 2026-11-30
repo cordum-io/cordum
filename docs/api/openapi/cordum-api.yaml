@@ -3957,6 +3957,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OutputRuleToggleResult'
+        '202':
+          $ref: '#/components/responses/PolicyChangePending'
         '400':
           description: >
             The rule id is empty or `enabled` is missing. Stable error `code`:
@@ -4054,6 +4056,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PolicyGlobalDocument'
+        '202':
+          $ref: '#/components/responses/PolicyChangePending'
         '400':
           description: >
             Global policy section or content validation failed. Stable error
@@ -4159,6 +4163,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PolicyBundleDetail'
+        '202':
+          $ref: '#/components/responses/PolicyChangePending'
         '400':
           description: >
             Policy bundle validation failed. Stable error `code`:
@@ -4187,6 +4193,8 @@ paths:
       tags:
       - Policy
       responses:
+        '202':
+          $ref: '#/components/responses/PolicyChangePending'
         '204':
           description: Policy bundle deleted
         '400':
@@ -4742,6 +4750,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PolicySnapshot'
+        '202':
+          $ref: '#/components/responses/PolicyChangePending'
         '400':
           description: >
             Policy publish validation failed. Stable error `code`:
@@ -4775,6 +4785,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PolicySnapshot'
+        '202':
+          $ref: '#/components/responses/PolicyChangePending'
         '400':
           description: >
             Policy rollback validation failed. Stable error `code`:
@@ -7458,6 +7470,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/VelocityRule'
+        '202':
+          $ref: '#/components/responses/PolicyChangePending'
         '400':
           description: >
             Velocity rule validation failed. Stable error `code`:
@@ -7547,6 +7561,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/VelocityRule'
+        '202':
+          $ref: '#/components/responses/PolicyChangePending'
         '400':
           description: >
             Velocity rule validation failed. Stable error `code`:
@@ -7575,6 +7591,8 @@ paths:
       tags:
       - Policy
       responses:
+        '202':
+          $ref: '#/components/responses/PolicyChangePending'
         '204':
           description: Velocity rule deleted
         '400':
@@ -9905,6 +9923,17 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    PolicyChangePending:
+      description: >
+        Accepted, not applied. The write changes an enabled policy bundle and
+        this deployment requires independent approval
+        (CORDUM_POLICY_CHANGE_APPROVAL, on by default in the production
+        profile). Nothing is active yet: a different principal activates the
+        change with approvePolicyChange.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/PolicyChangePending'
     Conflict:
       description: Conflict — resource state conflict
       content:
@@ -13199,6 +13228,12 @@ components:
           items:
             $ref: '#/components/schemas/SafetyDecision'
           nullable: true
+    PolicyChangePending:
+      type: object
+      required: [status, change_id]
+      properties:
+        status: {type: string, enum: [pending_approval]}
+        change_id: {type: string, description: Id to pass to approvePolicyChange.}
     PolicyChangeActivated:
       type: object
       required: [status, change_id, snapshot_before, snapshot_after]
@@ -14298,6 +14333,9 @@ components:
           - out_of_order
           - hash_mismatch
           - retention_trimmed
+          - hmac_mismatch
+          - hmac_missing
+          - hmac_unverified
       required:
       - at_seq
       - type
@@ -14336,12 +14374,28 @@ components:
           type: integer
           format: int64
           description: Last sequence number observed in the verified range.
+        hmac_activated_seq:
+          type: integer
+          format: int64
+          description: First sequence requiring an HMAC tag; 0 means authentication has not been activated.
+        unauthenticated_events:
+          type: integer
+          description: Number of events in the requested range before authentication activation.
+        integrity:
+          type: string
+          enum:
+          - authenticated
+          - hash_chain_only
+          description: Authentication of the activated portion of the requested range.
       required:
       - status
       - total_events
       - verified_events
       - gaps
       - retention_boundary_seq
+      - hmac_activated_seq
+      - unauthenticated_events
+      - integrity
     RoleDefinition:
       type: object
       properties:

@@ -145,25 +145,38 @@ uninstall keeps the security floor in place is not measured.
 
 ## Snapshot / cache invalidation
 
-Every change to any bundle (studio + pack + invariants) bumps the
-`cfg:<sha256>` snapshot identifier produced by
-`policybundles.BuildPolicyFromBundles`:
+The kernel computes its own snapshot in `policyIdentityWithDerivers`
+(`core/controlplane/safetykernel/kernel.go`). Its format is
+`<file snapshot>|cfg:<sha256>`, or `cfg:<sha256>` without a policy file.
+The `cfg:` part is SHA-256 over the effective policy: rules merged in
+install order, tier defaults, invariants, installed output-scanner
+definitions and tag derivers. Bundle comments and `installed_at` edits
+that preserve merge order do not change this identity.
 
-- The kernel records `cfg:<sha>` on `s.snapshot` at
-  `setPolicyWithInvariants` time, propagates it as
-  `PolicyCheckResponse.PolicySnapshot` on every `Evaluate` /
-  `EvaluateOutput`.
-- The agentd safe-allow cache (EDGE-018) keys on this snapshot —
-  changing invariants invalidates every cache entry uniformly.
-- The dashboard `/api/v1/policy/global` GET response surfaces both
-  `snapshot_version` and `snapshot_hash` (currently identical) so
-  dashboard editors can pass it back on PUT for optimistic
-  concurrency.
+- The kernel records this identity on `s.snapshot` at
+  `setPolicyWithInvariants` time and returns it as
+  `PolicyCheckResponse.PolicySnapshot` for `Evaluate` and as
+  `OutputEvaluateResponse.PolicySnapshot` for `EvaluateOutput`.
+- The agentd safe-allow cache (EDGE-018) keys on this kernel snapshot;
+  a changed identity causes a cache miss.
+- The dashboard `/api/v1/policy/global` GET response instead surfaces
+  the gateway's `policybundles.BuildPolicyFromBundles` hash of raw
+  bundle content as `snapshot_version` and `snapshot_hash` (currently
+  identical). This is a different value from the kernel snapshot;
+  dashboard editors can pass it back on PUT for optimistic concurrency.
 
-`TestInvariantSnapshotChangeBumpsCfgHash` (in
-`policybundles/invariants_test.go`) pins that adding/removing the
-invariants bundle changes the snapshot, and identical bundles produce
-identical snapshots.
+Kernel evidence: `TestPolicyIdentityCoversEffectiveSemantics` covers
+install order, defaults, nonsemantic edits, scanners and tag derivers;
+`TestPolicyIdentityStableForIdenticalInputs` checks identical inputs
+across two kernel instances and reloads; `TestPolicyIdentityFollowsInstallOrder`
+checks changed rule/default precedence and the resulting decision.
+These tests are in `core/controlplane/safetykernel/`. They do not
+qualify the full I04 contract invariant.
+
+Gateway evidence: `TestInvariantSnapshotChangeBumpsCfgHash` (in
+`core/controlplane/gateway/policybundles/invariants_test.go`) checks that
+adding the invariants bundle changes the gateway hash, and identical
+bundles produce identical gateway hashes.
 
 ## Wire surface — `/api/v1/policy/global`
 
