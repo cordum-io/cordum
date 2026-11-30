@@ -4794,12 +4794,12 @@ paths:
       operationId: approvePolicyChange
       summary: Approve and activate a pending policy change
       description: >
-        Activates a policy change that is pending approval. The approver must
-        hold policy.approve and must not share the author's principal or API
-        key. The approval is recorded in the policy audit log before the change
-        activates.
-      tags:
-      - Policy
+        The approver needs policy.approve and must not share the author's
+        principal or API key (403 `self_approval_denied`; the change stays
+        pending). A change that is not pending (`policy_change_not_pending`)
+        or whose base revision is stale (`POLICY_VERSION_CONFLICT`) answers 409
+        and nothing is applied. The approval is audited before activation.
+      tags: [Policy]
       parameters:
       - name: id
         in: path
@@ -4817,24 +4817,11 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          description: >
-            Missing policy.approve, or `self_approval_denied`: the approver is
-            the author or has no identity. The change stays pending.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: >
-            `policy_change_not_pending`: the change is not pending approval, or
-            `POLICY_VERSION_CONFLICT`: the policy changed after the change was
-            proposed. Nothing is applied.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+          $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalServerError'
   /api/v1/policy/audit:
@@ -13216,17 +13203,10 @@ components:
       type: object
       required: [status, change_id, snapshot_before, snapshot_after]
       properties:
-        status:
-          type: string
-          enum: [activated]
-        change_id:
-          type: string
-        snapshot_before:
-          type: string
-          description: Snapshot of the bundles the change replaced; empty when there were none.
-        snapshot_after:
-          type: string
-          description: Snapshot of the activated bundles; empty when there are none.
+        status: {type: string, enum: [activated]}
+        change_id: {type: string}
+        snapshot_before: {type: string, description: Snapshot of the replaced bundles; empty when there were none.}
+        snapshot_after: {type: string, description: Snapshot of the activated bundles; empty when there are none.}
     PolicySnapshot:
       type: object
       properties:

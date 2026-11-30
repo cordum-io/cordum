@@ -91,7 +91,7 @@ func (s *server) activatePolicyChange(w http.ResponseWriter, r *http.Request, id
 	}
 	s.storeCommittedPolicySnapshots(ctx, before, after)
 	s.publishConfigChanged(packs.PolicyConfigScope, packs.PolicyConfigID)
-	s.markPolicyChangeActivated(ctx, id, actor, submitterIdentity(r))
+	s.markPolicyChangeActivated(ctx, id, actor)
 	writeJSON(w, map[string]string{"status": "activated", "change_id": id, "snapshot_before": before.ID, "snapshot_after": after.ID})
 }
 
@@ -115,12 +115,12 @@ func (s *server) loadPolicyChange(ctx context.Context, id string) (*policyChange
 	if !found {
 		return nil, nil
 	}
-	data, err := json.Marshal(record)
-	if err != nil {
-		return nil, fmt.Errorf("pending policy change %s: %w", id, err)
-	}
 	var change policyChange
-	if err := json.Unmarshal(data, &change); err != nil {
+	data, err := json.Marshal(record)
+	if err == nil {
+		err = json.Unmarshal(data, &change)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("pending policy change %s: %w", id, err)
 	}
 	return &change, nil
@@ -129,7 +129,7 @@ func (s *server) loadPolicyChange(ctx context.Context, id string) (*policyChange
 // markPolicyChangeActivated records who activated change id and when. The
 // policy and its audit entry are already committed, so a failure is logged.
 // An unmarked record still cannot activate twice: its base revision is gone.
-func (s *server) markPolicyChangeActivated(ctx context.Context, id, actor, approver string) {
+func (s *server) markPolicyChangeActivated(ctx context.Context, id, actor string) {
 	err := s.configSvc.SetWithRetry(context.WithoutCancel(ctx), configsvc.ScopeSystem, policyChangesID, policyAuditAttempts, func(doc *configsvc.Document) error {
 		changes, _ := doc.Data[policyChangesKey].(map[string]any)
 		record, ok := changes[id].(map[string]any)
@@ -138,7 +138,6 @@ func (s *server) markPolicyChangeActivated(ctx context.Context, id, actor, appro
 		}
 		record["status"] = "activated"
 		record["approved_by"] = actor
-		record["approver_identity"] = approver
 		record["activated_at"] = time.Now().UTC().Format(time.RFC3339)
 		return nil
 	})

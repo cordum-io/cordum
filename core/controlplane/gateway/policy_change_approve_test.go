@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,14 +22,6 @@ var (
 	twoPersonApprover = &auth.AuthContext{Tenant: "default", PrincipalID: "policy-approver", APIKey: "approver-key", Role: "admin"}
 )
 
-// twoPersonProduction sets the production profile with the default approval
-// setting, which requires a second principal.
-func twoPersonProduction(t *testing.T) {
-	t.Helper()
-	setPackSignatureProfile(t, "production")
-	t.Setenv("CORDUM_POLICY_CHANGE_APPROVAL", "")
-}
-
 // twoPersonPropose publishes as ac and returns the pending change id.
 func twoPersonPropose(t *testing.T, s *server, ac *auth.AuthContext, body string) string {
 	t.Helper()
@@ -42,10 +35,13 @@ func twoPersonPropose(t *testing.T, s *server, ac *auth.AuthContext, body string
 	return response["change_id"]
 }
 
-// twoPersonProposed stores one signed draft bundle and returns the id of the
-// author's pending publish of it.
+// twoPersonProposed stores one signed draft bundle in the production profile,
+// where the default setting requires a second principal, and returns the id
+// of the author's pending publish of it.
 func twoPersonProposed(t *testing.T, s *server) string {
 	t.Helper()
+	setPackSignatureProfile(t, "production")
+	t.Setenv("CORDUM_POLICY_CHANGE_APPROVAL", "")
 	storeWriterSeed(t, s, map[string]any{"secops/test": storeWriterSigned(t, policyContent, false)})
 	return twoPersonPropose(t, s, twoPersonAuthor, `{}`)
 }
@@ -79,7 +75,6 @@ func TestTwoPersonSelfApprovalRefused(t *testing.T) {
 		"no identity":               {Tenant: "default", Role: "admin"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			twoPersonProduction(t)
 			s, _, _ := newTestGateway(t)
 			id := twoPersonProposed(t, s)
 			before, _ := twoPersonState(t, s, id)
@@ -95,30 +90,23 @@ func TestTwoPersonSelfApprovalRefused(t *testing.T) {
 }
 
 func TestTwoPersonSecondPrincipalActivates(t *testing.T) {
-	twoPersonProduction(t)
 	s, _, _ := newTestGateway(t)
 	id := twoPersonProposed(t, s)
 	change, err := s.loadPolicyChange(context.Background(), id)
 	require.NoError(t, err)
 	rec := twoPersonApprove(s, id, twoPersonApprover)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var body map[string]string
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-	require.Equal(t, "activated", body["status"])
-	require.Equal(t, id, body["change_id"])
-	require.NotEmpty(t, body["snapshot_before"])
-	require.NotEmpty(t, body["snapshot_after"])
-
+	snapshots, _, err := s.loadPolicySnapshots(context.Background())
+	require.NoError(t, err)
+	require.Len(t, snapshots, 2, "both snapshots the activation names are stored, newest first")
+	require.JSONEq(t, fmt.Sprintf(`{"status":"activated","change_id":%q,"snapshot_before":%q,"snapshot_after":%q}`,
+		id, snapshots[1].ID, snapshots[0].ID), rec.Body.String())
 	bundles, _, err := s.loadPolicyBundlesWithDoc(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, change.Bundles, bundles, "the stored bundles are the proposed map")
 	_, record := twoPersonState(t, s, id)
 	require.Equal(t, "activated", record["status"])
 	require.Equal(t, "policy-approver", record["approved_by"])
-	snapshots, _, err := s.loadPolicySnapshots(context.Background())
-	require.NoError(t, err)
-	require.Len(t, snapshots, 2)
-	require.ElementsMatch(t, []string{body["snapshot_before"], body["snapshot_after"]}, []string{snapshots[0].ID, snapshots[1].ID})
 	require.ElementsMatch(t, []string{"policy_change.propose", "policy_change.approve", "policy_change.activate"}, auditPersistActions(t, s))
 
 	rec = twoPersonApprove(s, id, &auth.AuthContext{Tenant: "default", PrincipalID: "third", Role: "admin"})
@@ -128,7 +116,6 @@ func TestTwoPersonSecondPrincipalActivates(t *testing.T) {
 // TestTwoPersonApproveRefusals covers a caller without policy.approve, an
 // unknown change, and a change that is no longer pending over an unchanged base.
 func TestTwoPersonApproveRefusals(t *testing.T) {
-	twoPersonProduction(t)
 	s, _, _ := newTestGateway(t)
 	s.auth = &auth.BasicAuthProvider{} // without a provider every role check passes
 	id := twoPersonProposed(t, s)
@@ -156,7 +143,6 @@ func TestTwoPersonApproveRefusals(t *testing.T) {
 func TestTwoPersonStaleBaseConflict(t *testing.T) {
 	for _, during := range []bool{false, true} {
 		t.Run(map[bool]string{false: "before", true: "during"}[during], func(t *testing.T) {
-			twoPersonProduction(t)
 			s, _, hooked, plain := auditPersistServer(t)
 			id := twoPersonProposed(t, s)
 			move := func() {
@@ -183,7 +169,6 @@ func TestTwoPersonStaleBaseConflict(t *testing.T) {
 }
 
 func TestTwoPersonApproveAuditFailureActivatesNothing(t *testing.T) {
-	twoPersonProduction(t)
 	s, mr, hooked, _ := auditPersistServer(t)
 	id := twoPersonProposed(t, s)
 	before := auditPersistKeyspace(t, mr)
