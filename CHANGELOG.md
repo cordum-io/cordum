@@ -359,6 +359,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Breaking changes
 
+- Policy changes need a second principal in the production profile. A write
+  through the policy routes that changes an enabled policy bundle (publish,
+  rollback, bundle PUT and DELETE, global policy PUT, velocity rule create,
+  update and delete, output rule upsert) no longer takes effect at once. It
+  answers 202 with `{"status": "pending_approval", "change_id": "..."}` and
+  stores a pending change. The change becomes active only when a different
+  principal calls `POST /api/v1/policy/changes/{id}/approve`, which the
+  gateway authorizes like the other policy write routes and with the new
+  `policy.approve` permission (admins hold it through `admin.*`). The
+  author's own approval, from the same user, the same API key owner or an
+  overlapping identity, is refused with 403 `self_approval_denied` and
+  changes nothing. A change proposed without an authenticated author can
+  never be approved. If the policy changes after the proposal, the approval
+  answers 409 `POLICY_VERSION_CONFLICT` and the change must be proposed
+  again. Propose, approve and activate each store a policy audit entry
+  (`policy_change.propose`, `policy_change.approve`,
+  `policy_change.activate`); when that entry cannot be stored, the call
+  answers 500 and the step does not happen. Writes that touch
+  only disabled bundles commit as before. Policy pack install and resign are
+  not covered. Operators: `CORDUM_POLICY_CHANGE_APPROVAL` controls this. It
+  is on by default in the production profile and off elsewhere; `off`,
+  `false`, `0` or `no` turn it off, and any other value turns it on. Before
+  upgrading a production deployment where one administrator publishes
+  policy alone, grant `policy.approve` to a second principal or set the
+  variable to `off`. The OpenAPI spec and the generated Python, TypeScript
+  and dashboard clients add the 202 response and `approvePolicyChange`
+  (task-b4a3efcb).
+
 - `PUT /api/v1/policy/shadows/{id}` uses the same candidate validation as
   bundle PUT. Content that parses but fails validation, such as an invalid
   or unsafe pattern, now returns 400 `POLICY_VALIDATION_FAILED` and stores
@@ -674,6 +702,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- Docs: the public claims baseline (`docs/contract/public-claims-baseline.md` and
+  `docs/contract/public-claims/`) classifies the protection, security, support, maturity and
+  benchmark statements in README.md, SECURITY.md, ROADMAP.md, BENCHMARKS.md, `docs/` and the
+  website against `docs/contract/claims.yaml`, which also holds entries for those statements,
+  among them ROADMAP.md's shipped items (CLM-027, CLM-028). `TestPublicClaimsBaseline`, run by
+  `go test ./...`, checks the inventory. The cordum docs statements it classed overstated or
+  unverifiable are now corrected or qualified (M0-07-DOCS).
 - Ops documentation: scope configuration, deployment, performance and audit statements to their recorded evidence.
 
 - Edge documentation: scope classifier, agentd and tenant-isolation statements to the recorded contract boundaries and tests.

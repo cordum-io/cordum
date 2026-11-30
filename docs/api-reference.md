@@ -623,7 +623,7 @@ All endpoints require admin role. Write operations (PUT, DELETE) require the `RB
 
 <!-- BEGIN:rbac-permissions -->
 
-_Generated from `core/controlplane/gateway/auth/rbac.go` (`auth.AllPermissions`) — do not edit by hand; run `make docs-tables`. 59 permissions._
+_Generated from `core/controlplane/gateway/auth/rbac.go` (`auth.AllPermissions`) — do not edit by hand; run `make docs-tables`. 60 permissions._
 
 | Permission | Resource | Action |
 |------------|----------|--------|
@@ -665,6 +665,7 @@ _Generated from `core/controlplane/gateway/auth/rbac.go` (`auth.AllPermissions`)
 | `packs.read` | `packs` | `read` |
 | `packs.uninstall` | `packs` | `uninstall` |
 | `packs.verify` | `packs` | `verify` |
+| `policy.approve` | `policy` | `approve` |
 | `policy.read` | `policy` | `read` |
 | `policy.write` | `policy` | `write` |
 | `pools.write` | `pools` | `write` |
@@ -3086,7 +3087,7 @@ The following routes are registered in the gateway (`registerRoute` calls). Gene
 
 <!-- BEGIN:rest-routes -->
 
-_Generated from `core/controlplane/gateway/gateway.go`, `core/controlplane/gateway/handlers_mcp.go` (registration order) — do not edit by hand; run `make docs-tables`. 231 routes._
+_Generated from `core/controlplane/gateway/gateway.go`, `core/controlplane/gateway/handlers_mcp.go` (registration order) — do not edit by hand; run `make docs-tables`. 232 routes._
 
 | Method | Path |
 |--------|------|
@@ -3308,6 +3309,7 @@ _Generated from `core/controlplane/gateway/gateway.go`, `core/controlplane/gatew
 | GET | `/api/v1/policy/bundles/snapshots/{id}` |
 | POST | `/api/v1/policy/publish` |
 | POST | `/api/v1/policy/rollback` |
+| POST | `/api/v1/policy/changes/{id}/approve` |
 | GET | `/api/v1/policy/audit` |
 | POST | `/api/v1/policy/replay` |
 | POST | `/api/v1/policy/analytics` |

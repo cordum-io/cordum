@@ -42,6 +42,9 @@ def _parse_response(
         response_201 = VelocityRule.from_dict(response.json())
 
         return response_201
+    if response.status_code == 202:
+        response_202 = cast(Any, None)
+        return response_202
     if response.status_code == 400:
         response_400 = Error.from_dict(response.json())
 
