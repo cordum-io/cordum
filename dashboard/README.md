@@ -50,7 +50,7 @@ Policy management lives under the **Govern** section (`/govern/*`). Each page ha
 | Route | Page | Purpose |
 |-------|------|---------|
 | `/govern/overview` | Policy Overview | Cross-bundle policy posture summary, rule browser, scope filtering |
-| `/govern/input-rules` | Input Rules | Ordered input policy rules with first-match-wins semantics |
+| `/govern/input-rules` | Input Rules | Ordered input policy rules, first match wins; a matching `deny` rule without a `velocity` block outranks an earlier `require_approval` rule |
 | `/govern/output-rules` | Output Rules | Output scanners, detectors, content pattern rules |
 | `/govern/tenants` | Tenants | Multi-tenant policy hierarchy and per-tenant overrides |
 | `/govern/tenants/:id` | Tenant Detail | Individual tenant policy configuration |
@@ -65,7 +65,7 @@ All old `/policies/*` URLs are automatically redirected to their `/govern/*` equ
 
 ### Key behaviors
 
-- Input rules are **ordered** and evaluated with **first-match-wins** semantics.
+- Input rules are **ordered** and evaluated with first-match semantics, except that a matching `deny` rule without a `velocity` block outranks an earlier `require_approval` rule; an earlier `allow` still wins.
 - `default_decision` applies only when no input rule matches (recommended: `deny`).
 - YAML parse errors are displayed inline and block save until fixed.
 - Bundle save writes to `/api/v1/policy/bundles/{id}`.

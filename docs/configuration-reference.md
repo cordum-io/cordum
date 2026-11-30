@@ -524,7 +524,7 @@ tenants:
 
 Other `match` keys: `tenants`, `requires`, `pack_ids`, `actor_ids`, `actor_types`, `agent_risk_tiers`, `agent_data_classifications`, `label_allowlist`, `secrets_present`, `predicate`, `delegation`, `mcp`. All keys in one `match` must hold for the rule to match.
 
-Rules are evaluated top-to-bottom; first match wins. A job that matches no rule gets `default_decision` (deny when unset). `throttle` has no per-rule duration: the scheduler requeues a throttled job after a fixed 5s delay. Use a `velocity` block (below) for rate-based rules.
+Rules are evaluated top-to-bottom and the first match wins, except that a matching `deny` rule without a `velocity` block outranks an earlier `require_approval` rule; an earlier `allow` still wins. A job that matches no rule gets `default_decision` (deny when unset). `throttle` has no per-rule duration: the scheduler requeues a throttled job after a fixed 5s delay. Use a `velocity` block (below) for rate-based rules.
 
 ### Velocity Rule Fragments
 
