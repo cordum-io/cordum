@@ -154,7 +154,7 @@ both events appear in the session log, or neither does; there is no half-written
 audit record across shutdown or transient errors. Receipt timestamps reflect
 actual hook receipt time, not batch commit time. Non-hook evidence writes and
 metrics/audit emission remain best-effort: upload failures are recorded as
-degraded where possible and do not rewrite a fresh Gateway decision.
+degraded where possible and do not rewrite a fresh Gateway decision. The decision-evidence event records the answer agentd returned to cordum-hook, not what the hook did with it: when cordum-hook blocks a call after agentd has answered, agentd's event does not show that block.
 
 Agentd's evidence-event id is in a DISTINCT namespace from the gateway's
 authoritative `event_id` — agentd records carry an `agentd-`-prefixed id

@@ -15,8 +15,9 @@ in the writer client's Redis keyspace and every export the entry reaches.
 not other logical DBs. Use quiescent fixtures; SCAN is not a concurrent snapshot.
 Non-Redis stores need their own search. Name the exports in the proof.
 A category identifies a cleanup path, not a guarantee that every part of a mixed
-entry is erased. Partial paths (for example C12 chunks/summary, C24 deadline and tenant-active sets,
+entry is erased. Partial paths (for example C12 chunks/summary, C13 history members, C24 deadline and tenant-active sets,
 C27 idempotency keys and C54 persistent config) must not be treated as full erasure.
+A C13 history member has no TTL; it stays until a later SaveSnapshot prunes it past the retention cutoff or trims the history to its cap.
 A failing proof stays an open finding under the review process, not a weaker test.
 
 ## Inventory map
@@ -25,13 +26,13 @@ A failing proof stays an open finding under the review process, not a weaker tes
 | --- | --- | --- | --- |
 | DI-E01 | no cleanup path | none | none: No session-state cleanup API; Save replaces a file and removes its temporary file only |
 | DI-E02 | no cleanup path | none | none: Process termination and garbage collection; no explicit secure erasure routine |
-| DI-E03 | retention cleanup | `core/edge/agentd/cache.go` (`SafeAllowCache.Get`); `core/edge/agentd/cache.go` (`SafeAllowCache.evictOverflowLocked`) | open finding PR2-08-F7 |
+| DI-E03 | retention cleanup | `core/edge/agentd/cache.go` (`SafeAllowCache.Get`); `core/edge/agentd/cache.go` (`SafeAllowCache.evictOverflowLocked`) | `TestRetentionProofDIE03` |
 | DI-E04 | no cleanup path | none | none: Garbage collection of scan buffers; scanner does not delete source configuration files |
 | DI-C01 | retention cleanup | `core/edge/sweeper.go` (`SessionSweeper.SweepOnce`); `core/edge/store_redis.go` (`RedisStore.DeleteSession`) | `TestRetentionProofDIC01` |
 | DI-C02 | no cleanup path | none | none: No code path deletes approval records at reviewed_at; transitions rewrite records and drop some index refs, while status/principal index refs remain; ApprovalSweeper.SweepOnce only marks past-deadline pending approvals expired; DeleteSession skips approval keys |
 | DI-C03 | retention cleanup | `core/edge/shadow/finding_store_redis.go` (`RedisStore.commitTransitionFinding`); `core/edge/shadow/finding_store_redis.go` (`RedisStore.purgeExpired`) | `TestRetentionProofDIC03` |
 | DI-C04 | no cleanup path | none | none: No automatic audit-stream trimmer found at reviewed_at; storage deletion is operator-managed |
-| DI-C05 | retention cleanup | `core/controlplane/gateway/handlers_policy_bundles.go` (`server.appendPolicyAudit`) | `TestRetentionProofDIC05` |
+| DI-C05 | retention cleanup | `core/controlplane/gateway/handlers_policy_bundles.go` (`server.appendPolicyAudit`) | `TestRetentionProofDIC05`, open finding PR2-08-F8 |
 | DI-C06 | retention cleanup | `core/infra/store/decision_log_store.go` (`RedisDecisionLogStore.AppendDecision`); `core/infra/store/decision_log_store.go` (`RedisDecisionLogStore.cleanupStaleDecisionIDs`); `core/infra/store/decision_log_store.go` (`RedisDecisionLogStore.QueryDecisions`); `cmd/cordumctl-governance-helper/governance.go` (`governanceRuntime.appendDecisionRecord`) | `TestRetentionProofDIC06` |
 | DI-C07 | no cleanup path | none | none: No automatic head-key deletion path found; operator-managed storage deletion |
 | DI-C08 | retention cleanup | `core/controlplane/safetykernel/kernel.go` (`server.setPolicyWithInvariants`) | `TestRetentionProofDIC08` |
@@ -63,7 +64,7 @@ A failing proof stays an open finding under the review process, not a weaker tes
 | DI-C34 | retention cleanup | `core/mcp/dedupe_redis.go` (`RedisDedupeStore.Delete`); `core/edge/runtimeingest/replay.go` (`ReplayWindow.Release`); `core/infra/bus/nats.go` (`NatsBus.jsCallbackCtx`) | `TestRetentionProofDIC34`, `TestRetentionProofDIC34/cap_replay`, `TestRetentionProofDIC34/bus_markers` |
 | DI-C35 | no cleanup path | none | none: No hold deletion path; ReleaseHold rewrites the record as released |
 | DI-C36 | explicit delete only | `core/infra/store/eval_dataset_store.go` (`EvalDatasetStore.DeleteEvalDataset`) | none: Datasets persist until DeleteEvalDataset. |
-| DI-C37 | retention cleanup | `core/infra/store/eval_run_store.go` (`EvalRunStore.CreateRun`); `core/infra/store/eval_run_store.go` (`EvalRunStore.DeleteRun`); `core/infra/store/eval_run_store.go` (`EvalRunStore.GCExpired`); `core/controlplane/gateway/handlers_evals_runs.go` (`server.deleteEvalRunPending`) | `TestRetentionProofDIC37` |
+| DI-C37 | retention cleanup | `core/infra/store/eval_run_store.go` (`EvalRunStore.CreateRun`); `core/infra/store/eval_run_store.go` (`EvalRunStore.DeleteRun`); `core/controlplane/gateway/handlers_evals_runs.go` (`server.deleteEvalRunPending`) | `TestRetentionProofDIC37` |
 | DI-C38 | no cleanup path | none | none: No user-record deletion; Delete disables the record and drops its email index, tenant membership and sessions; user:id entries remain |
 | DI-C39 | retention cleanup | `core/controlplane/gateway/auth/userstore_redis.go` (`RedisUserStore.DeleteSession`); `core/controlplane/gateway/auth/userstore_redis.go` (`RedisUserStore.DeleteUserSessions`); `core/controlplane/gateway/auth/userstore_redis.go` (`RedisUserStore.ClearFailedLogins`); `core/controlplane/gateway/auth/userstore_redis.go` (`RedisUserStore.DeleteSAMLState`); `core/controlplane/gateway/auth/oidc_flow.go` (`redisOIDCStateStore.Delete`) | `TestRetentionProofDIC39` |
 | DI-C40 | no cleanup path | none | none: No key-record deletion; Revoke marks the record revoked and drops only its prefix lookup |
@@ -72,14 +73,14 @@ A failing proof stays an open finding under the review process, not a weaker tes
 | DI-C43 | no cleanup path | none | none: No record deletion; revocation rewrites the record and drops the id from the active index only |
 | DI-C44 | retention cleanup | `core/auth/delegation/revocation.go` (`RedisRevocationStore.Revoke`); `core/auth/delegation/cascade.go` (`RedisRevocationStore.CascadeRevoke`); `core/controlplane/gateway/handlers_delegation.go` (`server.allowDelegationIssue`) | `TestRetentionProofDIC44`, `TestRetentionProofDIC44Cascade` |
 | DI-C45 | retention cleanup | `core/controlplane/scheduler/session_token.go` (`SessionTokenIssuer.persistIssue`); `core/controlplane/scheduler/handshake_challenge.go` (`RedisHandshakeChallengeStore.Consume`) | `TestRetentionProofDIC45` |
-| DI-C46 | retention cleanup | `core/controlplane/gateway/mcp_approvals.go` (`MCPApprovalStore.EnqueueMCPApproval`); `core/controlplane/gateway/mcp_approvals.go` (`MCPApprovalStore.pruneIndexFor`) | `TestRetentionProofDIC46` |
+| DI-C46 | retention cleanup | `core/controlplane/gateway/mcp_approvals.go` (`MCPApprovalStore.EnqueueMCPApproval`); `core/controlplane/gateway/mcp_approvals.go` (`MCPApprovalStore.pruneIndexFor`) | `TestRetentionProofDIC46`, open finding PR2-08-F8 |
 | DI-C47 | retention cleanup | `core/controlplane/copilot/store_redis.go` (`RedisStore.AppendMessage`) | `TestRetentionProofDIC47`, `TestRetentionProofDIC47MessageCap` |
 | DI-C48 | retention cleanup | `core/controlplane/gateway/middleware.go` (`redisRateLimiter.Allow`); `core/controlplane/safetykernel/velocity.go` (`velocityChecker.CheckAndRecord`) | `TestRetentionProofDIC48`, `TestRetentionProofDIC48Velocity` |
 | DI-C49 | retention cleanup | `core/infra/store/job_store.go` (`RedisJobStore.ReleaseLock`); `core/infra/locks/redis_store.go` (`RedisStore.Release`) | `TestRetentionProofDIC49` |
 | DI-C50 | explicit delete only | `core/controlplane/scheduler/saga.go` (`SagaManager.popCompensation`); `core/controlplane/scheduler/saga.go` (`SagaManager.Rollback`) | none: Rollback drains compensation entries; recorded-step sets never expire. |
 | DI-C51 | retention cleanup | `core/controlplane/scheduler/delegation_dispatch.go` (`Engine.claimDelegationLineageAuditEmission`) | `TestRetentionProofDIC51` |
 | DI-C52 | no cleanup path | none | none: No Cordum deletion path; operators manage these keys |
-| DI-C53 | retention cleanup | `core/infra/store/redis_store.go` (`RedisStore.PutResult`); `core/controlplane/scheduler/engine.go` (`Engine.persistWorkerCount`) | `TestRetentionProofDIC53` |
+| DI-C53 | retention cleanup | `core/infra/store/redis_store.go` (`RedisStore.PutResult`); `core/controlplane/scheduler/engine.go` (`Engine.persistWorkerCount`); `core/controlplane/scheduler/registry_memory.go` (`MemoryRegistry.expire`) | `TestRetentionProofDIC53`, `TestRetentionProofDIC53DepartedWorker` |
 | DI-C54 | retention cleanup | `core/controlplane/gateway/gateway.go` (`deleteSystemDefaultKeyWithRetry`); `core/controlplane/gateway/handlers_packs.go` (`server.removePolicyOverlays`); `core/controlplane/gateway/handlers_packs.go` (`server.restoreConfigOverlay`); `core/controlplane/gateway/handlers_packs.go` (`server.restorePolicyOverlays`); `core/controlplane/gateway/handlers_policy_bundles.go` (`server.handleDeletePolicyBundle`); `core/controlplane/gateway/handlers_policy_bundles.go` (`server.handlePutPolicyBundle`); `core/controlplane/gateway/handlers_policy_bundles.go` (`server.handlePutPolicyOutputRule`); `core/controlplane/gateway/handlers_policy_bundles.go` (`server.handleCapturePolicyBundleSnapshot`); `core/controlplane/gateway/handlers_policy_bundles.go` (`server.storePolicyBundleSnapshots`); `core/controlplane/gateway/handlers_policy_global.go` (`server.handlePutPolicyGlobal`); `core/controlplane/gateway/handlers_pools.go` (`server.deletePoolFromConfig`); `core/controlplane/gateway/handlers_pools.go` (`server.handleRemoveTopicFromPool`); `core/controlplane/gateway/handlers_topics.go` (`server.removeTopicFromPoolConfigOnce`); `core/controlplane/gateway/handlers_velocity.go` (`server.handleDeleteVelocityRule`); `core/controlplane/topicregistry/service.go` (`Service.DeleteMany`); `core/controlplane/topicregistry/service.go` (`Service.DeleteForTenant`) | `TestRetentionProofDIC54` |
 | DI-C55 | no cleanup path | none | none: No code deletes calibration reports; no delete route exists, and the session sweeper and DeleteSession do not touch these keys |
 | DI-C56 | explicit delete only | `core/infra/schema/registry.go` (`Registry.Delete`); `core/infra/schema/registry.go` (`Registry.DeleteOwned`) | none: No TTL or retention setting; schema documents and owner records persist until deleted, and the id index keeps the newest 500 ids |
@@ -106,6 +107,10 @@ RDB, topology, sha256 sidecars and NATS snapshot directories on the backup volum
 a manifest contract, not evidence of successful backup deletion in a deployment.
 Other deployments manage their own persistence and backup copies (DI-C16, DI-C17);
 live-key TTL and stream MaxAge do not erase those copies or recipient downloads.
+
+## SIEM exports
+
+DI-C05 and DI-C46 also send their audit events to the SIEM exporter (DI-C19). Successful external copies live at the configured destination, outside Cordum's retention: the destination's own retention and holds govern them, and the DI-C05 and DI-C46 proofs do not search them.
 
 ## Cell grammar
 

@@ -8,8 +8,13 @@ import (
 	"time"
 
 	"github.com/cordum/cordum/core/controlplane/gateway/auth"
+	"github.com/cordum/cordum/core/controlplane/gateway/policybundles"
 	edgecore "github.com/cordum/cordum/core/edge"
 )
+
+const policyAuditResourceEdgeApproval = "edge_approval"
+
+var errEdgeApprovalAuditNotStored = errors.New("edge approval not applied: its audit entry was not stored")
 
 type edgeApprovalPageResponse struct {
 	Items      []edgecore.EdgeApproval `json:"items"`
@@ -187,6 +192,14 @@ func (s *server) handleResolveEdgeApproval(w http.ResponseWriter, r *http.Reques
 	}
 
 	resolveFn := func() (edgeIdempotentWriteResult, error) {
+		if _, err := s.storePolicyAudit(r.Context(), policybundles.PolicyAuditEntry{
+			Action: string(decision), ResourceType: policyAuditResourceEdgeApproval,
+			ResourceID: approvalRef, ResourceName: existing.RuleID,
+			Tenant: tenantID, ActorID: resolverID, Role: policybundles.PolicyRole(r),
+			Reason: sanitizeApprovalFreeText(reason), Extra: edgeApprovalEvidenceAuditExtra(existing),
+		}); err != nil {
+			return edgeIdempotentWriteResult{}, errEdgeApprovalAuditNotStored
+		}
 		result, err := s.executeResolveEdgeApproval(r, store, decision, tenantID, approvalRef, resolverID, resolvedBy, reason)
 		if err == nil {
 			s.resolveMCPLegacyTwin(r.Context(), existing, decision, resolverID, reason)
@@ -433,6 +446,8 @@ func writeEdgeApprovalNotFound(w http.ResponseWriter, r *http.Request) {
 
 func writeEdgeApprovalStoreError(w http.ResponseWriter, r *http.Request, err error, operation string) {
 	switch {
+	case errors.Is(err, errEdgeApprovalAuditNotStored):
+		writeEdgeError(w, r, http.StatusInternalServerError, edgeErrCodeInternalError, errEdgeApprovalAuditNotStored.Error(), nil)
 	case errors.Is(err, edgecore.ErrNotFound):
 		writeEdgeError(w, r, http.StatusNotFound, edgeErrCodeNotFound, "edge approval not found", nil)
 	case errors.Is(err, edgecore.ErrApprovalConflict):

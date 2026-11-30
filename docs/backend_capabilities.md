@@ -18,7 +18,7 @@ This document tracks the current backend features, their status, and where they 
 - States: Redis job store (atomic via WATCH), deadlines, trace linkage.
 - Safety: Safety client with half-open circuit breaker; decisions persisted (includes effective_config payload).
 - Registry: in-memory with TTL expiry loop to drop dead workers.
-- Reliability: JetStream mode uses explicit ack/nak on durable subjects; scheduler is idempotent under redelivery (per-job lock + retryable errors).
+- Reliability: JetStream mode uses explicit ack/nak on durable subjects; per-job locks and replay records do not guarantee non-overlap after lease expiry or exactly-once external effects. Receipt is not completion.
 - Reconciler: timeout scans for dispatched/running; bounded retries + lock-based to avoid double processing.
 - Pending replayer: replays PENDING jobs past dispatch timeout to avoid stuck jobs.
 - DLQ: emits to `sys.job.dlq` on failures.
