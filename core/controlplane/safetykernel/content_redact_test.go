@@ -74,6 +74,48 @@ func TestScanContent_Keyword(t *testing.T) {
 	}
 }
 
+func TestRedactContent_KeywordOriginalByteSpans(t *testing.T) {
+	cases := []struct {
+		name, keyword string
+		parts         []string // Odd-indexed segments are the expected matches.
+	}{
+		{"shorter prefix", "needle", []string{"K café ", "Needle", " fin"}},
+		{"longer prefix", "needle", []string{"Ⱥ café ", "NEEDLE", " fin"}},
+		{"shorter match", "kite", []string{"前 ", "KITE", " 後"}},
+		{"longer match", "ⱥcorn", []string{"前 ", "ȺCORN", " 後"}},
+		{"repeated through EOF", "needle", []string{"K ", "Needle", " Ⱥ ", "nEedLe"}},
+		{"mixed case ASCII", "needle", []string{"left ", "nEeDlE", " right"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var spans [][2]int
+			want, offset := "", 0
+			for i, part := range tc.parts {
+				if i%2 == 1 {
+					spans = append(spans, [2]int{offset, len(part)})
+					want += "<redacted:keyword_match>"
+				} else {
+					want += part
+				}
+				offset += len(part)
+			}
+			red, findings := RedactContent([]byte(strings.Join(tc.parts, "")),
+				ContentScanOptions{Keywords: []string{tc.keyword}})
+			if red != want {
+				t.Errorf("redacted content = %q, want %q", red, want)
+			}
+			if len(findings) != len(spans) {
+				t.Fatalf("got %d findings, want %d", len(findings), len(spans))
+			}
+			for i, f := range findings {
+				if got := [2]int{f.Offset, f.Length}; got != spans[i] {
+					t.Errorf("finding %d span = %v, want %v", i, got, spans[i])
+				}
+			}
+		})
+	}
+}
+
 func TestScanContent_CustomPattern(t *testing.T) {
 	salary := regexp.MustCompile(`\$\d{1,3}(?:,\d{3})+`)
 	red, fs := RedactContent([]byte("Comp is $185,000 this year."),

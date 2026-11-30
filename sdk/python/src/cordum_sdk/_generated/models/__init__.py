@@ -20,6 +20,7 @@ from .audit_events_envelope import AuditEventsEnvelope
 from .audit_verify_gap import AuditVerifyGap
 from .audit_verify_gap_type import AuditVerifyGapType
 from .audit_verify_result import AuditVerifyResult
+from .audit_verify_result_integrity import AuditVerifyResultIntegrity
 from .audit_verify_result_status import AuditVerifyResultStatus
 from .auth_config import AuthConfig
 from .auth_config_oidc_group_role_mapping import AuthConfigOidcGroupRoleMapping
@@ -131,6 +132,8 @@ from .edge_artifact_pointer import EdgeArtifactPointer
 from .edge_artifact_pointer_artifact_type import EdgeArtifactPointerArtifactType
 from .edge_artifact_pointer_redaction_level import EdgeArtifactPointerRedactionLevel
 from .edge_artifact_pointer_retention_class import EdgeArtifactPointerRetentionClass
+from .edge_calibration_report import EdgeCalibrationReport
+from .edge_calibration_report_request import EdgeCalibrationReportRequest
 from .edge_end_execution_request import EdgeEndExecutionRequest
 from .edge_end_execution_request_status import EdgeEndExecutionRequestStatus
 from .edge_end_session_request import EdgeEndSessionRequest
@@ -189,6 +192,7 @@ from .edge_runtime_network_summary import EdgeRuntimeNetworkSummary
 from .edge_runtime_network_summary_protocol import EdgeRuntimeNetworkSummaryProtocol
 from .edge_runtime_process_summary import EdgeRuntimeProcessSummary
 from .edge_session import EdgeSession
+from .edge_session_assurance_state import EdgeSessionAssuranceState
 from .edge_session_create_request import EdgeSessionCreateRequest
 from .edge_session_create_request_mode import EdgeSessionCreateRequestMode
 from .edge_session_create_request_policy_mode import EdgeSessionCreateRequestPolicyMode
@@ -367,6 +371,8 @@ from .oidc_group_role_mapping_update_request_oidc_group_role_mapping_additional_
 from .output_rule import OutputRule
 from .output_rule_action import OutputRuleAction
 from .output_rule_config_type_0 import OutputRuleConfigType0
+from .output_rule_toggle_request import OutputRuleToggleRequest
+from .output_rule_toggle_result import OutputRuleToggleResult
 from .pack_record import PackRecord
 from .pack_record_status import PackRecordStatus
 from .pack_verification import PackVerification
@@ -557,6 +563,7 @@ __all__ = (
     "AuditVerifyGap",
     "AuditVerifyGapType",
     "AuditVerifyResult",
+    "AuditVerifyResultIntegrity",
     "AuditVerifyResultStatus",
     "AuthConfig",
     "AuthConfigOidcGroupRoleMapping",
@@ -652,6 +659,8 @@ __all__ = (
     "EdgeArtifactPointerArtifactType",
     "EdgeArtifactPointerRedactionLevel",
     "EdgeArtifactPointerRetentionClass",
+    "EdgeCalibrationReport",
+    "EdgeCalibrationReportRequest",
     "EdgeEndExecutionRequest",
     "EdgeEndExecutionRequestStatus",
     "EdgeEndSessionRequest",
@@ -708,6 +717,7 @@ __all__ = (
     "EdgeRuntimeNetworkSummaryProtocol",
     "EdgeRuntimeProcessSummary",
     "EdgeSession",
+    "EdgeSessionAssuranceState",
     "EdgeSessionCreateRequest",
     "EdgeSessionCreateRequestMode",
     "EdgeSessionCreateRequestPolicyMode",
@@ -864,6 +874,8 @@ __all__ = (
     "OutputRule",
     "OutputRuleAction",
     "OutputRuleConfigType0",
+    "OutputRuleToggleRequest",
+    "OutputRuleToggleResult",
     "PackRecord",
     "PackRecordStatus",
     "PackVerification",

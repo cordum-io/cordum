@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -177,8 +178,9 @@ func CallMetadataFromContext(ctx context.Context) (CallMetadata, bool) {
 // Constraints carries the `_constraints` map that gates populate when
 // returning ALLOW_WITH_CONSTRAINTS. The shape mirrors the agentd wire
 // format (core/edge/agentd/evaluate_client.go EvaluateResponse.Constraints)
-// so audit-event consumers and downstream tools see a single canonical
-// constraint payload regardless of which surface produced it.
+// so audit-event consumers see a single canonical constraint payload
+// regardless of which surface produced it. EvaluateToolCall refuses a call
+// whose map carries a kind mcpEnforcedConstraintKinds does not mark applied.
 type PolicyDecision struct {
 	Decision    pb.DecisionType
 	GateID      string
@@ -687,11 +689,19 @@ func EvaluateToolCall(ctx context.Context, deps ToolCallDeps, params ToolCallPar
 			Meta:   config.PolicyMeta{ActorID: meta.Principal, AgentID: meta.AgentID},
 		})
 	}
+	// A decision that would let the call run (an approval included) is
+	// refused when it carries a constraint kind this path does not apply.
+	var unapplied []string
+	if decision.Allowed() || decision.requiresHuman() {
+		if unapplied = unappliedConstraintKinds(decision.Constraints); len(unapplied) > 0 {
+			decision.Decision = pb.DecisionType_DECISION_TYPE_DENY
+			decision.SubReason = string(DenyReasonUnenforceableConstraints)
+			decision.Reason = fmt.Sprintf("Cordum MCP cannot apply the policy constraint kinds %q on this tool call; the tool was not called", unapplied)
+		}
+	}
 	event.Decision = mapPolicyDecisionToEdge(decision)
-	// Constraints carry through from the gate's AWC verdict so audit
-	// consumers and downstream tools see the constraint map that
-	// authorized the call. Empty/nil for ALLOW / DENY / REQUIRE_HUMAN /
-	// THROTTLE — only AWC populates this surface today.
+	// The constraint map stays on the event so audit consumers see what
+	// the gate asked for, including on a refusal.
 	if len(decision.Constraints) > 0 {
 		event.Constraints = decision.Constraints
 	}
@@ -716,9 +726,17 @@ func EvaluateToolCall(ctx context.Context, deps ToolCallDeps, params ToolCallPar
 		return EvaluateToolCallResult{}, errors.New("deps.EventEmitter is required")
 	}
 	if err := deps.EventEmitter.Emit(ctx, event); err != nil {
-		return EvaluateToolCallResult{}, fmt.Errorf("emit pre event: %w", err)
+		return EvaluateToolCallResult{}, fmt.Errorf("%w: emit pre event: %w", ErrInternal, err)
 	}
 	logToolCallDecision(ctx, event, descriptor, decision)
+	if len(unapplied) > 0 {
+		return EvaluateToolCallResult{}, &NotAuthorized{
+			Tool:            params.Name,
+			SubReason:       DenyReasonUnenforceableConstraints,
+			AgentID:         meta.AgentID,
+			ConstraintKinds: unapplied,
+		}
+	}
 
 	return EvaluateToolCallResult{
 		Decision:    decision,
@@ -805,7 +823,7 @@ func materializeRedactedPayload(ctx context.Context, deps ToolCallDeps, payload 
 		ContentType: "application/json",
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("artifact store put: %w", err)
+		return nil, nil, fmt.Errorf("%w: artifact store put: %w", ErrInternal, err)
 	}
 	// Small payloads with high-severity findings keep their inline map
 	// (no value in truncating a 200-byte event); large payloads collapse
@@ -857,8 +875,8 @@ func mapPolicyDecisionToEdge(dec PolicyDecision) edge.EdgeDecision {
 }
 
 // Allowed reports whether the decision passed the gate. AWC counts
-// as allowed (the constraints apply at the upstream call, not at
-// pipeline exit). Unfired/UNSPECIFIED also passes.
+// as allowed here; EvaluateToolCall refuses any allowed decision whose
+// constraints the MCP path does not apply. Unfired/UNSPECIFIED also passes.
 func (d PolicyDecision) Allowed() bool {
 	switch d.Decision {
 	case pb.DecisionType_DECISION_TYPE_UNSPECIFIED,
@@ -873,6 +891,30 @@ func (d PolicyDecision) Allowed() bool {
 // the approval-store adapter.
 func (d PolicyDecision) requiresHuman() bool {
 	return d.Decision == pb.DecisionType_DECISION_TYPE_REQUIRE_HUMAN
+}
+
+// mcpEnforcedConstraintKinds has one entry per top-level PolicyConstraints
+// field, keyed by its protojson name. The value says whether the MCP tool-call
+// path applies that kind. None is applied today.
+var mcpEnforcedConstraintKinds = map[string]bool{
+	"budgets":        false,
+	"sandbox":        false,
+	"toolchain":      false,
+	"diff":           false,
+	"redactionLevel": false,
+}
+
+// unappliedConstraintKinds returns, sorted, every key in constraints that the
+// MCP path does not apply. An unknown key counts, whatever its value.
+func unappliedConstraintKinds(constraints map[string]any) []string {
+	var kinds []string
+	for kind := range constraints {
+		if !mcpEnforcedConstraintKinds[kind] {
+			kinds = append(kinds, kind)
+		}
+	}
+	slices.Sort(kinds)
+	return kinds
 }
 
 // defaultEventIDFactory returns a uuid-shaped 32-hex-char ID seeded
@@ -903,8 +945,10 @@ func defaultEventIDFactory() string {
 //     approval-pending result; NO upstream call yet. A call that
 //     presents its consumed Edge approval instead proceeds as in 4
 //     (task-cd9df90a).
-//  4. On ALLOW/ALLOW_WITH_CONSTRAINTS: forward to deps.Upstream; emit
-//     post event on success, failed event on upstream error. Both
+//  4. On ALLOW/ALLOW_WITH_CONSTRAINTS (EvaluateToolCall has already
+//     refused any carrying a constraint kind this path does not apply):
+//     forward to deps.Upstream; emit post event on success, failed
+//     event on upstream error. Both
 //     paths redact the result before emission to preserve the
 //     no-raw-secrets contract.
 //
@@ -1044,7 +1088,7 @@ func InvokeToolWithPolicy(ctx context.Context, deps ToolCallDeps, params ToolCal
 		if herr != nil {
 			if blocked := newPostEvent(evalResult.PreEvent, deps.Clock, edge.EventKindMCPToolFailed, dec); markPolicyDenied(blocked, herr) {
 				if emitErr := deps.EventEmitter.Emit(ctx, blocked); emitErr != nil {
-					finalErr = fmt.Errorf("emit failed event: %w", emitErr)
+					finalErr = fmt.Errorf("%w: emit failed event: %w", ErrInternal, emitErr)
 					return nil, finalErr
 				}
 			}
@@ -1165,7 +1209,7 @@ func resumeConsumedApproval(ctx context.Context, deps ToolCallDeps, params ToolC
 		if blocked := newPostEvent(evalResult.PreEvent, deps.Clock, edge.EventKindMCPToolFailed, evalResult.Decision); markPolicyDenied(blocked, err) {
 			blocked.ApprovalRef = consumed.Ref
 			if emitErr := deps.EventEmitter.Emit(ctx, blocked); emitErr != nil {
-				return nil, fmt.Errorf("emit failed event: %w", emitErr)
+				return nil, fmt.Errorf("%w: emit failed event: %w", ErrInternal, emitErr)
 			}
 		}
 		return nil, fmt.Errorf("approval handoff: %w", err)
@@ -1201,14 +1245,14 @@ func invokeUpstreamWithEvents(ctx context.Context, deps ToolCallDeps, params Too
 		}
 		failed.ApprovalRef = approvalRef
 		if emitErr := deps.EventEmitter.Emit(ctx, failed); emitErr != nil {
-			return nil, fmt.Errorf("emit failed event: %w", emitErr)
+			return nil, fmt.Errorf("%w: emit failed event: %w", ErrInternal, emitErr)
 		}
 		return nil, upstreamErr
 	}
 	post := newPostEvent(evalResult.PreEvent, deps.Clock, edge.EventKindMCPToolPost, dec)
 	post.ApprovalRef = approvalRef
 	if err := deps.EventEmitter.Emit(ctx, post); err != nil {
-		return nil, fmt.Errorf("emit post event: %w", err)
+		return nil, fmt.Errorf("%w: emit post event: %w", ErrInternal, err)
 	}
 	// Best-effort content session-taint (DoD#1): scan the read RESULT for a
 	// prompt injection and, on a hit, persist a taint keyed by (tenant, session)

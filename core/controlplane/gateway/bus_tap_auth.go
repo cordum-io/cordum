@@ -83,6 +83,49 @@ func (a *busTapAuth) refuse(tap, reason string) {
 	slog.Warn("bus tap packet refused", "tap", tap, "reason", reason)
 }
 
+// busTapResultFromDispatchedWorker reports whether the taps may act on p's job
+// result. A worker session's result counts only for a job recorded under the
+// session's tenant whose dispatch record names that worker and tenant. Outside
+// the production profile, a job with no dispatch record is bound by its tenant
+// alone. Claims-less packets (off mode, warn without a token, an audit
+// publisher token), packets without a result and reserved service identities
+// are not checked here.
+func (s *server) busTapResultFromDispatchedWorker(ctx context.Context, p *pb.BusPacket, c *scheduler.SessionTokenClaims) bool {
+	res := p.GetJobResult()
+	if c == nil || res == nil || servicetoken.IsReservedIdentity(c.Subject) {
+		return true
+	}
+	jobID := strings.TrimSpace(res.GetJobId())
+	worker, tenant := strings.TrimSpace(c.Subject), strings.TrimSpace(c.Tenant)
+	if jobTenant, ok := s.tenantForJobID(ctx, jobID); !ok || jobTenant != tenant {
+		return false
+	}
+	dispatchWorker, dispatchTenant, err := s.jobStore.GetDispatchAssignment(ctx, jobID)
+	if err != nil {
+		return false
+	}
+	if dispatchWorker == "" && dispatchTenant == "" {
+		return !s.capProfile.IsProduction()
+	}
+	return dispatchWorker == worker && dispatchTenant == tenant
+}
+
+// busTapPacketInWorkerTenant reports whether the taps may relay p's job
+// request, progress or cancel. A worker session's packet counts only when the
+// relay's own resolver gives it the session's tenant: a request's tenant, or
+// the recorded tenant of the job a progress or cancel names. Claims-less
+// packets, other payloads and reserved service identities are not checked here.
+func (s *server) busTapPacketInWorkerTenant(ctx context.Context, p *pb.BusPacket, c *scheduler.SessionTokenClaims) bool {
+	if c == nil || servicetoken.IsReservedIdentity(c.Subject) {
+		return true
+	}
+	if p.GetJobRequest() == nil && p.GetJobProgress() == nil && p.GetJobCancel() == nil {
+		return true
+	}
+	tenant, ok := s.tenantForBusPacket(ctx, p)
+	return ok && tenant == strings.TrimSpace(c.Tenant)
+}
+
 // busTapIdentityMatches applies the tap's credential rule to verified claims.
 // A heartbeat needs the sender's own bound worker session, the scheduler's
 // rule in engine_session_boundary.go verifiedIdentityMatches. A DLQ packet

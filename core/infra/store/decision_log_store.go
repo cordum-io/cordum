@@ -155,6 +155,7 @@ func (s *RedisDecisionLogStore) appendDecisionIndexes(ctx context.Context, keys 
 		pipe.ZAdd(ctx, key, redis.Z{Score: score, Member: recordID})
 		if s.ttl > 0 {
 			pipe.ZRemRangeByScore(ctx, key, "-inf", cutoff)
+			pipe.Expire(ctx, key, s.ttl)
 		}
 	}
 	_, err := pipe.Exec(ctx)

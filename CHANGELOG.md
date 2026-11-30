@@ -5,7 +5,180 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+- `core/execgrant` OpenTrustFile loads executor grant trust from one operator file and publishes reloads atomically; no service uses it yet, and it performs no key custody, revocation or epoch checks.
+- `core/execgrant` Verify authenticates signed grants against the executor's context; no service calls it yet, and revocation, authority epochs, usage counts and operator ceilings are not checked.
+- Typed `core/k8sapply` v1 proposal validation and canonical grant-action parameters; executes nothing and is not yet used by any service.
+
+- Add a qualification pin manifest schema, writer, validator, and image-digest comparison library; no qualification was run.
+
+- Decision-log index keys expire with `CORDUM_DECISION_LOG_TTL_SECONDS`, refreshed
+  at each append, in the store and the cordumctl governance helper (task-f6a68292).
+
 ### Fixed
+- Dashboard audit verification distinguishes authenticated integrity from hash-chain-only linkage, shows events before HMAC activation, and reports missing, mismatched or unavailable signatures without a verified badge. No configuration changes are required.
+
+- Edge agentd: when identical concurrent hook calls share one inline approval, each call's decision event carries the approval_ref, not only the first call's (task-d75a7d59).
+
+- Audit chain verification lists at most 1,000 `missing` gap entries per walk while keeping the `compromised` verdict, and stops when its request context is cancelled (task-f52688f1).
+
+- API-key issuance, worker credential issuance/rotation, and generic config writes
+  now require durable, attributed audit admission before mutation; an audit failure
+  returns an error without applying the change. Generic config writes cannot replace
+  audit history. Applied API-key, worker credential, and worker-session revocations
+  still complete with their existing success statuses when evidence storage fails,
+  but report `Cordum-Audit-Status: unavailable`. No configuration change is required.
+
+- Docs: distinguish replay admission from completion and bound processed-marker and lease guarantees; neither promises exactly-once external effects.
+
+- Approval repair binds the full policy identity: an approved job sent back to
+  approval by an overlay-only policy change waits for a new human decision
+  instead of being requeued by the reconciler (task-48e270e0).
+
+- A schema re-registered while a delete of the same id runs keeps its index entry, so `GET /api/v1/schemas` still lists it (task-b618a94a).
+
+- Edge agentd: an in-flight evaluation and a cached safe allow are shared only between hook calls with the same `artifact.*` and `kube.*` labels (task-e7eb34a4).
+
+- Edge agentd: when a hook call stops waiting for an evaluation it shares with identical calls, nothing more is written to its event buffer after it returns (task-e515dc32).
+
+- Safety kernel: graceful shutdown now also stops the admin HTTP server, and
+  `safetykernel.RunWithEntitlementsContext` runs the kernel until its context
+  is cancelled, so gateway tests stop the in-process kernels they start
+  (task-1e40998f).
+
+- Edge sessions: an idempotent replay of `POST /api/v1/edge/sessions` reports `session.assurance_state` from the session's current facts, as get and list do, so a session that has ended or whose heartbeat has lapsed replays as `stale` (task-bb5151fe).
+
+- Audit: the NATS audit consumer logs a SIEM export failure and counts it in
+  `cordum_audit_events_dropped_total{reason="export_failed"}`. The bus acks the
+  message, so a failed export is not retried (task-02211eed).
+
+- Safety kernel: under enforce, a legacy raw policy signature sidecar whose value
+  is empty or not 64 bytes is refused as malformed (`ErrBundleSignatureMalformed`),
+  like the JSON format; it was refused with a generic error (task-b8b18528).
+
+- Safety Kernel: output scanner loading applies deterministic name precedence,
+  and policy snapshots identify the installed scanner definitions. Review
+  `OUTPUT_SCANNERS_PATH` to keep one definition per normalized scanner name and
+  identical configuration across replicas (task-e8c671bc).
+
+- Case-insensitive keyword redaction preserves surrounding UTF-8 text and masks
+  the full matched keyword.
+- Audit: after HMAC activation, every later event requires a valid signature;
+  missing signatures make verification `compromised`. Verification without the
+  key reports `partial`, which approval action gates treat as `compromised`.
+  Verification responses include `hmac_activated_seq`, `unauthenticated_events`
+  and `integrity` (`authenticated` or `hash_chain_only`), with `hmac_missing` and
+  `hmac_unverified` gap types. Existing chains activate at their first signed
+  append after upgrading; earlier events are reported as unauthenticated history.
+  Once `CORDUM_AUDIT_HMAC_KEY` is set, keep it configured on every audit writer:
+  subsequent unsigned events are reported as compromised. Review writer Redis
+  ACLs for `audit:chain-meta:hmac-activation`, outside the `audit:chain:*`
+  namespace: an HMAC-keyed append fails closed if its writer cannot write this
+  key. Dashboard rendering
+  of the new fields follows in M1-R11B (M1-R11, task-a9b23672).
+- Scheduler: the deadline sweep re-checks the job's live deadline immediately
+  before marking it TIMEOUT, so an extension visible at that check is not
+  timed out from a stale sweep result (task-e2133924).
+
+- MCP: approval records from the registry approval gate
+  (`GET /api/v1/mcp/approvals` and the dashboard approval card) now store and
+  show tool-call arguments in redacted form, the same form the `mcp.tool.pre`
+  event shows. `args_hash` still binds the exact original arguments. Records
+  written before the upgrade are not rewritten. No configuration needs review
+  (task-2cdf90ac).
+
+- Safety Kernel: policy snapshots cover the effective merged rules, defaults,
+  invariants, bundle precedence, output scanner configuration and tag derivers.
+  Bundle comments and installation timestamp edits that preserve merge order
+  no longer change the identity. On upgrade, every active snapshot changes once;
+  file-only deployments gain a `|cfg:` suffix. Request pending Edge approvals
+  bound to the old snapshot again. For pending job approvals, see the
+  job-approval upgrade note under Breaking changes below. Keep
+  `OUTPUT_SCANNERS_PATH` content identical across kernel replicas (task-e8c671bc).
+
+- Scheduler (CAP-PRODUCTION profile): a bus message whose earlier delivery did
+  not finish, because its handler asked for a retry or the scheduler stopped
+  during the run, is processed again on redelivery instead of being
+  acknowledged as a duplicate. Only a message whose processing ended is
+  acknowledged as a duplicate. A delivery that arrives while another delivery
+  of the same message is still running is retried later instead of running
+  alongside it. A handler error that is not retried now ends the message with
+  a recorded failed outcome and a warning log. Operators should review
+  `NATS_JS_ACK_WAIT` (default 10 minutes): a run that stopped is picked up
+  again only if JetStream redelivers it before the signed packet expires (at
+  most 5 minutes), so set it below that but above the longest handler run,
+  because a delivery still running when it ends can be taken over by the
+  redelivery (task-0a94d0cb).
+
+- Schemas: ids containing `{` or `}` are rejected with HTTP 400. Documents
+  stored earlier under such ids remain in Redis until an operator removes
+  them directly. The schema index is written outside the owner-checked step
+  so ordinary ids work on Redis Cluster (task-a5e549d0).
+- Policy configuration: numeric confidence values must be finite. Invalid
+  configurations return a validation error.
+- MCP: JSON-RPC errors no longer expose execution ids. Errors caused by
+  Cordum's own stores carry a fixed message, such as `internal error`, and
+  the detail is in the gateway log (#492, task-e489e0c5).
+- Scheduler: the tenant concurrency cap (`max_concurrent_jobs`) and the
+  license tier's concurrent-job limit now hold when jobs of one tenant are
+  admitted at the same time, on one scheduler or several. The check and the
+  claim on a slot are one atomic Redis operation, and a slot goes back when
+  the dispatch fails. A job no longer counts against itself and holds no slot
+  once refused, which had kept workflow steps and DLQ retries from starting at
+  a cap of 1 (task-8bab7c41).
+
+- Python SDK: normalize PATH-discovered generator paths in Git Bash (task-33ed4117)
+  when `MSYS_NO_PATHCONV=1`, preserving local-venv selection and WSL behavior.
+
+- Bus: on core NATS, `Subscribe` and `SubscribeWithContext` return after the server has
+  registered the subscription, as `QueueRespond` does, and a failed flush fails the call
+  (task-1d6b97fc).
+
+- Edge agentd: when a call waits inline for an approval, agentd's own decision event records the decision the hook applied: ALLOW once the approval is consumed, or DENY with the hook's reason when the approval is rejected, cannot be consumed, or comes back with constraints the hook cannot apply. A wait that ends unresolved still records REQUIRE_APPROVAL (task-4136b2a5).
+
+- Python SDK: `cordum_sdk._generated` is regenerated from the OpenAPI spec. It gains
+  the `create_edge_calibration_report` and `get_edge_calibration_report` endpoints and
+  `EdgeSession.assurance_state`. `make openapi-validate`, which the OpenAPI Validate
+  check runs, now fails when the spec's operationId count differs from the number of
+  generated Python endpoint modules (task-1ab9fb7e).
+
+- SDKs: the Go and Python clients retry a POST only when its idempotency key is
+  non-blank after trimming, as the TypeScript client does. Listing POST in the Python
+  `RetryPolicy.retryable_methods` does not make a POST without a key retryable
+  (task-123a7aa8).
+
+- Gateway: the `sys.job.>` and `sys.audit.>` stream subscriptions act on a job result
+  sent under a worker session (handshake `warn` or `enforce`, or the production profile)
+  only when the job is recorded under the session's tenant and, when the job has a
+  dispatch record, that record names the same worker and tenant. A job stored without a
+  tenant matches no worker session. A result that fails the check is acknowledged, is not
+  relayed to stream clients or applied to a workflow run, and is logged as
+  `bus tap packet refused` with `reason=dispatch` (`tap=job_stream` on `sys.job.>`).
+  Results under a control-plane service token, and token-less packets in `warn` mode, are
+  outside this check (task-68c9eb16).
+
+- Gateway: the `sys.job.>` and `sys.audit.>` stream subscriptions relay a job request,
+  job progress or job cancel sent under a worker session (handshake `warn` or `enforce`,
+  or the production profile) only when it belongs to the session's tenant: a request
+  must name the session's tenant, and a progress or cancel must name a job recorded under
+  that tenant. A request without a tenant, or a progress or cancel for a job stored
+  without one, matches no worker session. A packet that fails the check is acknowledged,
+  is not relayed to stream clients, and is logged as `bus tap packet refused` with
+  `reason=tenant`. Packets under a control-plane service token, and token-less packets in
+  `warn` mode, are outside this check. The scheduler's own handling of these packets is
+  unchanged (task-b0d537bc).
+
+- Gateway: in the production profile, the `sys.job.>` and `sys.audit.>` stream
+  subscriptions act on a job result sent under a worker session only when the job has a
+  dispatch record that names the same worker and tenant. A result that fails the check is
+  acknowledged, is not relayed to stream clients or applied to a workflow run, and is
+  logged as `bus tap packet refused` with `reason=dispatch`. Other profiles are unchanged
+  (task-9995f003).
+
+- Approvals: an approve that fails after a policy-drift refresh, on a workflow-run lookup error
+  or a failed resolution write, leaves the stored safety decision unchanged, so the same approve
+  can be retried once the store recovers instead of answering 409 "job not awaiting approval"
+  (task-39fdea50).
 
 - Edge: a session delete that stopped partway now leaves nothing behind once it is retried.
 
@@ -58,6 +231,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 - cordumctl: the `CORDUM_ADMIN_PASSWORD` that `cordumctl up --dev` generates meets the gateway's password policy, so the admin user is seeded, and a `.env` definition that Compose reads as empty, such as `CORDUM_API_KEY="" # note` or `export CORDUM_API_KEY=`, is filled in place (task-d23dda77).
 
+- cordumctl: concurrent `cordumctl up --dev` runs in one directory keep the `.env` credentials and `cordum.yaml` the first run wrote. A run that finds another in progress stops and asks you to retry, `.env` is replaced as a whole, and an existing `cordum.yaml` is never overwritten (task-bbb80101).
+
 - Gateway: a job submit, over HTTP or gRPC, now stores its policy audit entry
   before the job is dispatched. While that entry cannot be stored, the submit
   fails with 503 (gRPC `Unavailable`), the job is set FAILED, and it is not
@@ -72,6 +247,29 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   whose audit entry cannot be stored fails and changes nothing, a write that races
   another policy change answers 409, and snapshot capture fails when its audit entry
   cannot be stored (task-be32bb1b).
+
+- Packs: a pack install, uninstall or install rollback now stores its policy changes
+  and their policy audit entry together. For an install or uninstall, an entry that
+  cannot be stored leaves the policy, the config overlays and the pack registry
+  unchanged. An install or uninstall whose own audit entry cannot be stored answers
+  500 and says so (task-b2c7a413).
+
+- Gateway: job remediation, DLQ retry, and workflow run start and rerun now store
+  their policy audit entry before they dispatch work. While that entry cannot be
+  stored they answer 5xx and dispatch nothing: a run start creates no run, and the
+  new remediation job, retry job or rerun is set failed. Workflow creation, run
+  deletion, eval dataset create, update and delete, and eval run delete answer 500
+  and say the change was applied when their audit entry cannot be stored
+  (task-b6fd4b98).
+
+- Gateway: admin changes to users, passwords, API keys, config, schemas, pools,
+  topics, worker credentials and agent identities now answer 500 when their policy
+  audit entry cannot be stored. An API key whose entry cannot be stored is revoked
+  and its secret is not returned, and a worker credential whose entry cannot be
+  stored is not issued or rotated; the other changes are already applied, and the
+  500 says so. Revoking a key, credential or agent identity, deleting a user, pool or
+  topic, draining a pool and removing a topic from a pool still complete and log the
+  lost entry (task-05f37291).
 
 - Installer: `tools/scripts/install.ps1` runs under Windows PowerShell 5.1, as its
   `#Requires -Version 5.1` line says. Native stderr from a successful gpg call no
@@ -88,23 +286,35 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   namespace. cordum-hook adds a keyed digest of them to the approval's action identity
   and checks them again before an allowed command starts, so a change after the
   approval blocks the command until it is approved again. The hook labels a call
-  `artifact.binding=bound` only for one simple command of plain literal words whose
-  program and every argument it recognizes: `kubectl apply`, `create` (from files,
-  or a configmap or secret) or `get`
-  with only the `--context`, `--namespace`/`-n`, `--kubeconfig`, `-f`/`--filename`,
-  `--from-file`, `--from-env-file` and `-R`/`--recursive` flags, or `sh`, `bash`,
-  `zsh`, `dash`, `python`, `node`, `perl` or `ruby` running a script file from the
-  working directory. Any other call is labelled `artifact.binding=unbound` with an
-  `artifact.unbound_reason` (an unrecognized command, inline code, shell syntax, a URL
-  or network path, a Windows device or path that depends on the current drive, a
-  directory, an unreadable or oversized file, a name under /proc, /dev or /sys, by any
-  spelling or symlink, a Windows device or namespace link target, a read-size mismatch,
-  files that take over a second to read, an unknown
-  kube context, or a test or build command), so a policy can deny it. Where inputs can
-  be collected, the digest still covers the files it names. PowerShell, Monitor and
-  any other non-Bash tool carrying a command are labelled unbound without a digest.
-  Files a script or tool opens on its own are not covered
-  (task-14d105fb).
+  `artifact.binding=bound` only when every part of it is on an allowlist: every byte is
+  an ASCII letter or digit, a space, a tab or one of `- _ . / , : = @ +`; the program
+  is `kubectl` or `sh`, `bash`, `zsh`, `dash`, `python`, `node`, `perl` or `ruby`,
+  matched by its exact name; kubectl runs `apply`, `create` (from files, or a configmap
+  or secret) or `get` with only the `--context`, `--namespace`/`-n`, `--kubeconfig`,
+  `-f`/`--filename`, `--from-file`, `--from-env-file` and `-R`/`--recursive` flags, and
+  every file those flags name is a regular file the hook hashed; an interpreter runs a
+  script file the hook hashed, named without a `..` element. The kube target is read
+  from the one file `--kubeconfig` names, the `KUBECONFIG` list or `.kube/config` under
+  `HOME`: a missing or unreadable kubeconfig, and YAML with a repeated key, a merge key,
+  an alias or a tag, leave the target unknown, and so do an unset `HOME` and, inside a
+  pod, a context that names no namespace. On Windows, a name with a `:` after its
+  drive, a file named with a `.` at the end of a path element and a file with the
+  SYSTEM or READONLY attribute are unreadable, because Git Bash opens them as other
+  files: it follows a SYSTEM `!<symlink>` file and a READONLY `.lnk` shortcut. Any
+  other call is labelled `artifact.binding=unbound` with an `artifact.unbound_reason`
+  (an unrecognized command, inline code, shell syntax, a URL or network path, a Windows
+  device or path that depends on the current drive, a directory, an unreadable or
+  oversized file, a name under /proc, /dev or /sys, by any spelling or symlink, a
+  Windows device or namespace link target, a read-size mismatch, files that take over a
+  second to read, an unknown kube context, or a test or build command), so a policy can
+  deny it. A policy that requires binding therefore denies a call that names a READONLY
+  file on Windows until its attribute is cleared. Where inputs can be collected, the
+  digest still covers the files it names.
+  Every tool other than Bash is labelled unbound without a digest, whatever its input
+  holds, except Claude Code's tools that cannot run code (Read, Write, Edit, MultiEdit,
+  NotebookEdit, Glob, Grep, LS, WebFetch, WebSearch and TodoWrite). Files a script or
+  tool opens on its own, environment variables other than `KUBECONFIG` and `HOME`, and
+  changes made while the hook reads are not covered (task-14d105fb).
 - Python SDK: remove template-unused imports during generation with the pinned Ruff
   cleanup hook before formatting, without changing API or version markers (task-90b8033a).
 - Edge hook: a CONSTRAIN decision that carries a constraint kind the hook cannot apply
@@ -112,6 +322,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   those kinds. An approved action whose consumed ALLOW still carries such a kind blocks
   the same way. The hook applies none of the five kinds (budgets, sandbox, toolchain,
   diff, redaction level) yet (task-aa7ceb05).
+- MCP: a tool call whose policy decision carries a constraint kind the MCP tool-call
+  path cannot apply is refused before the tool runs. The client gets JSON-RPC `-32098`
+  (`not authorized`) with `error.data.sub_reason` `unenforceable_constraints` and
+  `error.data.constraint_kinds` naming the kinds, and the Edge event records a blocked
+  deny that keeps the constraint map. This covers ALLOW, ALLOW_WITH_CONSTRAINTS and
+  REQUIRE_HUMAN decisions; an empty constraint map still runs the tool. The MCP path
+  applies none of the five kinds (budgets, sandbox, toolchain, diff, redaction level)
+  yet. The built-in action-gate pipeline emits no constraints, so only a deployment
+  whose own `mcp.PolicyDispatcher` returns constraints sees these refusals; review such
+  a dispatcher before upgrading (task-bcd5a28a).
 - Edge sessions: the session create, get, list, end and export responses, and the
   session started and ended audit events, carry a server-derived `assurance_state`
   (compatibility, hook-mediated, unsupported or stale). Get, list and export derive it
@@ -136,7 +356,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   routing no longer sends the topic to that pool. Before, the topic key stayed stored
   after the 204 (task-61be8263).
 
+- `cordumctl` treats a `.env` line holding only `export` as Docker Compose does: the line defines nothing, and the rest of the file is read.
+
 ### Documentation
+
+- Pack policy snapshots: correct `docs/pack.md` to describe install-order changes
+  that change the winning rule or default, and stability for bundle comments and
+  `installed_at` edits that preserve merge order (task-b4eaa1d5).
+
+- Input policy: `docs/safety/decision-thresholds.md` and claim CLM-086 now state that the `require_human` thresholds act only on input deny rules marked `reviewable: true`, and name the tests that cover it (task-4adb51d1).
 
 - Edge observe contract: clarify that reachable governance applies deny, approval and
   throttle decisions, while a Gateway or kernel outage allows with degraded evidence.
@@ -154,8 +382,131 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - Protected-operation contract: `docs/contract/protected-operation.md` now points to [ADR-011](docs/adr/011-execution-grant-format.md), the proposed execution-grant format, for M2A-01's open questions and the grant issuer key row. ADR-011 is a design; it implements no schema, verifier, broker or protected operation (task-e43b5876).
 - Enforcement matrix: `docs/contract/enforcement-matrix.yaml` has a `ref_tests` section that links each code ref of an enforced cell to existing tests, or records a gap where none exists (three today: the agentd throttle mapping, the scheduler throttle requeue and the `budgets.max_concurrent_jobs` limit). `tests/contract` rejects a missing or orphan entry, an unknown test, an empty list without a gap and a gap alongside tests (task-4c0b9fe8).
 - MCP docs: `docs/mcp/approval_hold.md` and `docs/mcp-server.md` now state that a policy-gated `tools/call` with a blank agent ID answers `-32098` `no_identity` before any approval access, and that missing tenant, session or execution metadata answers `-32097` `missing_mcp_metadata` for plain and ref-bearing calls (task-850c7a0e).
+- OpenAPI: `PUT /api/v1/policy/output/rules/{id}` (`upsertOutputRule`) now describes what the gateway does. It enables or disables an existing output rule, takes a body with only `enabled`, and returns the rule id, `enabled`, `bundle_id` and `updated_at`. The spec lists its `403` and `404` responses, its `409` (`POLICY_SIGNING_REQUIRED` when, under enforce, the stored bundle holding the rule does not verify; `POLICY_VERSION_CONFLICT` when the policy changed during the write) and its `503` (`POLICY_SIGNING_REQUIRED` when, under enforce, no trusted policy signing key resolves). The regenerated dashboard, TypeScript and Python clients type the body and result as `OutputRuleToggleRequest` and `OutputRuleToggleResult` (task-8823f912).
 
 ### Breaking changes
+
+- `PUT /api/v1/policy/shadows/{id}` uses the same candidate validation as
+  bundle PUT. Content that parses but fails validation, such as an invalid
+  or unsafe pattern, now returns 400 `POLICY_VALIDATION_FAILED` and stores
+  nothing. Shadows stored earlier are not re-validated. No configuration
+  needs review (task-f7d6c906).
+
+- Approval decisions require a writable policy audit log (config-service Redis).
+  Rejecting a job returns 500 and leaves it awaiting approval if its audit entry
+  cannot be stored. Edge approve and reject store a policy audit entry with
+  resource_type `edge_approval`, listed by `GET /api/v1/policy/audit`, before the
+  decision takes effect; if storage fails, the call returns 500 and the approval
+  stays pending and unclaimable. Operators should watch the
+  "policy audit entry not persisted" ERROR log. No configuration change is
+  needed (task-698412c9).
+
+- Safety Kernel output and content scanning: a scan whose finding limit (10
+  per pattern, 32 per scanner, 32 per rule) drops matches now reports itself
+  as saturated and adds a high-severity `scan_saturated` finding. An output
+  rule with decision `redact` whose findings are saturated now returns
+  `quarantine`, so no partly redacted output is released. This includes
+  outputs where several scanners together pass 32 findings. Allow, deny and
+  quarantine rules keep their decision. LLM ingest redaction
+  (`RedactContent`) now masks every match, with no finding limit. An input
+  rule whose keyword scan saturates carries the `scan_saturated` finding.
+  The PII card scanner now checks every card-shaped candidate before
+  applying its limit. New metric: `cordum_safety_scan_saturated_total{scanner}`.
+  Operators should review `redact` output rules that see high-volume output,
+  since those outputs may now be quarantined, and watch the new metric
+  (task-17a1b222).
+
+- Job approvals compare the full policy identity. After any identity change,
+  including policy bundle edits, the reconciler's next sweep invalidates every
+  job still waiting for approval, including workflow approval gates. These jobs
+  end `DENIED` without dispatch; requesters must resubmit. A job approved before
+  that sweep is re-checked at dispatch.
+  Approved jobs now request a fresh Safety Kernel decision at dispatch. A current
+  deny prevents dispatch, and an approval satisfies an approval requirement only
+  under the same policy identity. If changed policy still requires approval, the
+  job returns to approval. When the kernel is unavailable, the configured input
+  fail mode applies: requeue, or scoped fail-open with a bypass label where
+  permitted. Review `scheduler.input_fail_mode` and
+  `scheduler.input_fail_open_scope` for kernel outages.
+  Upgrade: the snapshot change in task-e8c671bc changes every active snapshot
+  once, so the first reconciler sweep invalidates every job approval pending at
+  upgrade. Decide pending approvals before upgrading, or expect resubmissions
+  (task-87c1aae1).
+
+- Safety Kernel: reject the whole policy candidate instead of skipping malformed
+  bundles or input/output rules with invalid decisions, unsafe or uncompilable
+  patterns, invalid scopes, or unknown scanners/detectors. Startup fails on an
+  invalid candidate; reload retains the last known-good policy and records
+  `cordum_safety_policy_candidate_rejected_total` and a `safety.policy_change`
+  audit event with decision `rejected` (once while the rejection is unchanged).
+  Before upgrading, review policy configuration behind
+  `skipping malformed policy fragment`, `skipping input rule`,
+  `skipping output rule`, rejected-pattern,
+  and unknown-scanner warnings: those errors now prevent startup. Bundles over
+  the plan's bundle limit remain skipped and logged as
+  `custom policy bundle skipped by tier limit` (task-38e28b7b).
+
+- Policy publish, bundle PUT and global policy PUT now reject candidates with
+  invalid input/output decisions, unsafe or uncompilable patterns, or invalid
+  input scopes using the Safety Kernel's validator. A refusal returns HTTP 400
+  naming the failing bundles and rules without storing the policy or its audit.
+  Scanner and detector references remain kernel reload-time checks. Before
+  upgrading, review authoring clients and stored bundles: bundle PUT now also
+  refuses invalid draft content, even with `enabled: false` (task-596ef1bd).
+
+- Input policy: `require_human` thresholds (`min_severity_for_deny`,
+  `min_confidence_for_deny` and `downgrade_when_prompt_only`) apply only to input
+  rules marked `reviewable: true`. Unmarked input deny rules, including kernel
+  invariant input rules, stay `DENY`. Before upgrading, set `reviewable: true`
+  on each input deny rule that should send ambiguous matches to approval
+  (task-21842f05).
+
+- Policy decisions: a request rejected by a kernel invariant, policy deny rule,
+  tenant MCP deny, effective-config deny or input-rule deny is denied even when
+  an action gate or a rule asks for human approval. A matching non-velocity deny
+  rule outranks an earlier `require_approval` rule, and input rules also run when
+  a rule asks for approval. A `DENY` carries neither `approval_required` nor an
+  approval reference. Decision-cache entries from earlier versions are not reused.
+  Before upgrading, review policies where a `require_approval` rule precedes a
+  deny rule matching the same requests: those requests are denied instead of
+  waiting for approval (task-3eb30660).
+
+- Scheduler: a job's policy constraints require exact `enforces.<kind>` entries in
+  the receiving worker's heartbeat capabilities, except the scheduler-handled
+  `budgets.max_runtime_ms`, `budgets.max_retries` and `budgets.max_concurrent_jobs`.
+  For example, declare `enforces.sandbox.isolated` through the Go SDK's
+  `runtime.Config.Capabilities`. A selected target missing a declaration causes
+  the job to end `DENIED`, with DLQ reason code `constraint_unenforced` and a reason
+  naming the worker and uncovered kinds, rather than dispatching with constraints
+  only passed in `CORDUM_POLICY_CONSTRAINTS`. Cordum does not verify a worker's
+  declaration. Before upgrading, review policies returning sandbox, toolchain,
+  diff, `redaction_level` or `budgets.max_artifact_bytes` constraints, and declare
+  only kinds the worker actually applies (task-c5611f8b).
+
+- Context engine memory is stored per tenant. `BuildWindowRequest` has a new
+  `tenant_id` field. `BuildWindow` and `UpdateMemory` use stored memory only
+  for a request whose `tenant_id` is set, under the id
+  `<tenant>/<memory id>`. An id that already starts with `<tenant>/` is used
+  as is, and any other id containing `/` is refused. Without a usable
+  tenant, `BuildWindow` builds the window from the request payload alone,
+  and a chat or RAG `UpdateMemory` returns an error. Workflow-run chat
+  stores its history under the same id, qualified with the run's tenant.
+  Memory stored under an id without a tenant segment before this release is
+  not read (task-eeaba4b9).
+
+- Config: documents at team, workflow and step scope are stored per tenant,
+  under `cfg:{scope}:{tenant}/{id}` with the tenant path-escaped.
+  `GET /api/v1/config` and `PUT`/`POST /api/v1/config` at those scopes use
+  the caller's tenant; a caller with cross-tenant access selects one with
+  `X-Tenant-ID`. Effective config merges only the documents of the tenant it
+  is computed for. Documents stored at `cfg:{scope}:{id}` are not read; write
+  them again from their tenant (task-80a785cd).
+
+- Config: team, workflow and step documents record their tenant. A document
+  stored at `cfg:{scope}:{tenant}/{id}` without that tenant recorded is not
+  read and not merged into effective config, and `PUT`/`POST /api/v1/config`
+  answer `403` instead of replacing it. Delete such a key in Redis, then
+  write the document again from its tenant (task-42142ce4).
 
 - Auth: a static API key entry (`CORDUM_API_KEYS`, `CORDUM_API_KEYS_PATH`)
   whose role is `operator` now authenticates as `operator` instead of
@@ -350,6 +701,44 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- Edge documentation: scope classifier, agentd and tenant-isolation statements to the recorded contract boundaries and tests.
+
+- JetStream streams take `NATS_JS_MAX_AGE` at bus start. When `CORDUM_SYS` or
+  `CORDUM_JOBS` exists with another MaxAge, bus init updates that stream in
+  place to the configured value and keeps its messages, sequence numbers and
+  other settings; the server then removes messages older than the new MaxAge.
+  An unchanged setting leaves the streams as they are. If the server refuses
+  the update, bus init logs the error and the stream keeps its MaxAge. The
+  DI-C21 retention proof is `TestRetentionProofDIC21` (PR2-08, task-5c098d99).
+- Copilot: when `COPILOT_SESSION_MAX_MESSAGES` trims a session, its title is derived
+  again from the oldest retained message with text (task-74816afd).
+
+- Eval run index keys follow `CORDUM_EVAL_RUN_TTL_SECONDS`. Each eval run create
+  sets the TTL of the tenant's `eval:run:<tenant>:idx:t` key and of the run's
+  `idx:ds:<dataset>` key to the run TTL, and removes from both keys the runs whose
+  record has expired. A run whose record is present keeps its index entries. The
+  DI-C37 store retention proof is `TestRetentionProofDIC37` (PR2-08,
+  task-397716a3).
+- Job index and event keys follow `JOB_META_TTL`. On each scan the scheduler
+  reconciler removes a job's id from the `job:index:<state>` sets and
+  `job:recent`, and deletes its `job:events:<id>` list, once the job's
+  `job:meta` and `job:state` keys have both expired. A job with either key
+  present keeps its index entries and its events. The DI-C22 and DI-C24
+  retention proofs are `TestRetentionProofDIC22` and `TestRetentionProofDIC24`
+  (PR2-08, task-3d7cab89).
+- Edge shadow findings: every finding write also stores an index record,
+  `edge:shadow:finding-index:<hash>` keyed by a hash of tenant and id, holding
+  the index values the finding was written under and no id or tenant. It expires
+  at the finding's terminal retention plus 90 days. Read-time cleanup of a stale
+  id removes it from every index set the record names, then deletes the record;
+  an id live under another tenant keeps its shared index members. The DI-C31
+  retention proof is `TestRetentionProofDIC31` (PR2-08, task-89109425).
+
+- Login: failed-login counters are kept per tenant. The per-IP and per-username counters key on the login's tenant (base64url-encoded), so failures recorded for a username count only toward that username's limits in that tenant. Counters recorded before this release are not read and expire within the lockout period.
+
+- Velocity rule stats: for callers without cross-tenant access, `GET /api/v1/policy/velocity-rules/stats` counts only buckets recorded under the caller's own tenant. Buckets without a tenant segment count only for callers with cross-tenant access.
+- Safety kernel: velocity rules count each tenant's requests in that tenant's own bucket, `cordum:velocity:{rule}:{tenant}:{key}` with the tenant base64url-encoded. A request without a tenant counts in the default tenant's bucket. Counts held under `cordum:velocity:{rule}:{key}` age out with their window.
+
 - A key that a managed API key creates through `POST /api/v1/auth/keys` is
   stored only if the calling key is unexpired when the gateway checks it and
   still unrevoked when the key is written; otherwise the request gets 403 and
@@ -391,6 +780,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   `DeleteContext`, `PutResult` and `GetResult`) keep a caller's context
   deadline, whether longer or shorter than 2s, and apply their 2s default
   only to a context without a deadline (task-46ad2f61).
+- Docs: the policy-authority snapshot section and output-policy scanner definitions describe the kernel's effective-policy snapshot and the identical-scanner-file requirement across kernel replicas (task-9cf5a7b5).
+- Docs: the Safety Kernel reload section and MCP policy-bundle tool page now describe whole-candidate policy validation and the last known-good policy on a rejected reload (task-eb096e08).
+
+- Docs: the scheduler-internals approval flow and the approval troubleshooting tables now describe the fresh Safety Kernel decision at dispatch and the `DENIED` outcome when a policy change invalidates a waiting approval (task-43dd48e1).
 - Docs: Edge overview, Claude Code, CLI and runbook outage statements now follow
   the failure and partition behavior contract's measured hook and Gateway probes.
   The P0 decision table is labeled design intent; agentd Gateway-outage handling
@@ -481,6 +874,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   that proxy routing is not qualified, verifier dependency outages are written as not
   measured, and the managed-settings verifier checks its 18 invariants and reports drift
   (M0-07-DOCS-EDGE-2, task-40f56a8f).
+- Docs: the architecture pages (docs/CORE.md, docs/README.md, docs/system_overview.md,
+  docs/scheduler-internals.md, docs/backend_capabilities.md, docs/backend_feature_matrix.md,
+  docs/api-reference.md, docs/edge.md and docs/horizontal-scaling.md) now describe the run
+  timeline, legal holds, Edge capture and export, message delivery and latency figures at the
+  status recorded in docs/contract/claims.yaml (CLM-002, CLM-008, CLM-009, CLM-010, CLM-060,
+  CLM-064, CLM-065). The run timeline is described as keeping its newest 1000 entries, legal
+  holds as releasable, and the latency figures as unmeasured design targets
+  (M0-07-DOCS-ARCH, task-86c1b7d4).
 
 - Docs: the Safety Kernel guide, scheduler internals, configuration reference, production
   runbook, threat model and dashboard page spec now name the settings that select each fail
@@ -506,6 +907,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   instead of TanStack, without changing table behavior (task-fc8b600a).
 
 ### Added
+
+- Audit: `cordum_audit_export_backlog` counts events accepted by the buffered
+  SIEM exporter that have not yet been exported or dropped, including queued
+  and in-flight events. Under `AUDIT_TRANSPORT=nats`, the broker backlog is the
+  JetStream consumer's pending count; this gauge does not include it
+  (task-75606d62).
+
+- Retention contract (PR2-08): a deletion-proof map, `TestRetentionProofMapContract`
+  checker and Redis `tracescan` helper, plus `TestRetentionBackupWindow` pinning
+  the 9-day backup window in `deploy/k8s/production` when jobs run on schedule.
+  The checker rejects pending cells; this map claims no deletion guarantee
+  beyond the cited tests.
+
+- CI: the required OpenAPI Validate check regenerates the Python client with
+  `sdk/python/scripts/generate.sh` and fails when the result differs from the committed
+  `sdk/python/src/cordum_sdk/_generated`. A spec change that alters the generated client,
+  including one that only changes schemas or response codes, must ship the regenerated
+  client. To check locally, install the generator extra (`sdk/python/README.md`) and run
+  `bash sdk/python/scripts/check-generated.sh` (task-3d040551).
+
+- Safety kernel: when one of its action-layer gates denies a request, the kernel
+  publishes an `actiongate.denied` audit event on `sys.audit.export`, which the
+  gateway's audit consumer exports to SIEM and appends to the audit chain. The kernel
+  uses the shadow-evaluation audit publisher for these events, with its service token
+  when a key is configured. Without NATS, or where that publisher cannot be built
+  (production without a usable `CORDUM_AUDIT_SIGNING_KEY`, or a malformed key), the
+  kernel logs these decisions only, warns once at startup, and still starts
+  (task-ad7391d0).
 
 - Managed API keys: the scope resource `mcpgateway` covers the gateway's MCP endpoints.
   `GET /mcp/sse` and `GET /mcp/status` need `mcpgateway:read`, and `POST /mcp/message`
@@ -764,7 +1193,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   the enforce signature mode an unverified bundle is refused with 409
   `POLICY_SIGNING_REQUIRED` and nothing is written; re-sign it with
   `cordumctl policy resign --bundle <id>` or reinstall its pack. In warn or
-  off mode the toggled content is stored unsigned. The audit entry names the
+  off mode the bundle is re-signed only when its stored content verifies and
+  a policy signing key loads; otherwise the toggled content is stored
+  unsigned and any stale signature is removed. The audit entry names the
   bundle and the new signature's key id and hash (task-90788e98).
 
 - MCP: `tools/call` refuses arguments that repeat an object key, at any
@@ -1286,6 +1717,90 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- MCP mutating-tools documentation distinguishes audit event types from
+  path-dependent event counts and uses the emitted audit field names.
+
+- Worker reads: a worker belongs to the tenant of its worker credential. For a
+  caller without cross-tenant access, `GET /api/v1/workers` lists only that
+  tenant's workers, `GET /api/v1/workers/{id}` and
+  `GET /api/v1/workers/{id}/jobs` answer 404 for any other worker, and the jobs
+  list holds only that tenant's jobs. A worker without a credential record is
+  listed only to callers with cross-tenant access (task-fa19ec96).
+
+- Mock-bank demo: `demo/mock-bank/integration_test.sh` issues worker
+  credentials in the API key's tenant for `megacorp-transfer-agent-01` and
+  `megacorp-transfer-agent-02` (`cordumctl worker credential create`, with
+  the printed token discarded) before it waits for their heartbeats, so
+  `GET /api/v1/workers` lists both agents. A rerun replaces both credentials.
+  The demo's other workers stay without credentials (task-50828e1f).
+
+- Test and demo scripts: `tools/scripts/e2e_test.sh` and
+  `tools/scripts/demo_guardrails_run.sh` issue a worker credential in the API
+  key's tenant for the worker each one starts (`hello-worker`,
+  `demo-guardrails-worker`) before waiting for its heartbeat, so
+  `GET /api/v1/workers` lists it. The token is discarded, and a rerun
+  replaces the credential (task-e7d1fe1d).
+
+- Production gate: before it starts or reuses the mock-bank fleet,
+  `tools/scripts/production_gate.sh` issues a worker credential in the API
+  key's tenant for each of the seven workers `demo/mock-bank/worker` starts,
+  so its readiness check finds them in `GET /api/v1/workers`. Each token is
+  discarded, and a new start replaces the credentials (task-729c47ac).
+
+- Governed A2A demo: `demo/a2a-governed/integration_test.sh` issues a worker
+  credential in the API key's tenant for `a2a-demo-worker` before it waits
+  for the worker's heartbeat, so `GET /api/v1/workers` lists the worker and
+  `GET /api/v1/workers/a2a-demo-worker/jobs` returns its jobs. The token is
+  discarded, and a rerun replaces the credential (task-f1a5c71d).
+
+- Workflow runs: `POST /api/v1/workflows/{id}/runs/{run_id}/cancel` reads the run's tenant before cancelling; a failed lookup returns `503`, and a run whose tenant cannot be read returns `404 run not found` to callers without cross-tenant access.
+
+- Audit: submit, approve and reject audit events and spans name the agent in a job's `agent_id` label only when that agent belongs to the job's tenant; otherwise they carry the label's id with no name or risk tier.
+
+- Approvals: when a job's tenant cannot be read, callers without cross-tenant
+  access get `404 job not found` from `POST /api/v1/approvals/{job_id}/approve`,
+  `/reject` and `/repair`, and a failed tenant lookup returns `503` from all
+  three.
+- Approvals: `POST /api/v1/approvals/{job_id}/approve` and `/reject` check the
+  job's tenant before its state. A caller who may not access that tenant gets
+  `403 tenant access denied` (`404 job not found` when the job's tenant cannot
+  be read) for a job in any state, and no audit entry is written
+  (task-c043017a).
+- Jobs: when a job's tenant cannot be read, for example after its metadata
+  expires (`JOB_META_TTL`, 7 days by default), callers without cross-tenant
+  access get `404 job not found` from `GET /api/v1/jobs/{id}/decisions`,
+  `POST /api/v1/jobs/{id}/cancel`, `DELETE /api/v1/dlq/{job_id}` and
+  `POST /api/v1/dlq/{job_id}/retry` for that job, and `NOT_FOUND` from gRPC
+  `GetJobStatus`. A failed tenant lookup returns `503` (gRPC `UNAVAILABLE`).
+  The output entries of `GET /api/v1/policy/audit?type=output` and
+  `GET /api/v1/policy/output/stats` include the job only for callers with
+  cross-tenant access, who can read its decisions and status and delete its
+  DLQ entry. The DLQ entry keeps its own expiry
+  (`CORDUM_DLQ_ENTRY_TTL_DAYS`, 30 days by default) (task-e845f244).
+- Workflow runs: `POST /api/v1/workflows/{id}/runs` stores each `Idempotency-Key`
+  reservation per tenant and workflow, under `wf:run:idem:{hash}`. A key stored
+  as `wf:run:idempotency:{key}` before this release still returns its run when
+  the repeat comes from that run's tenant and workflow (task-0b797b4b).
+- Config: `PUT` and `POST /api/v1/config` accept only the scopes `system`,
+  `org`, `team`, `workflow` and `step`, the same set `GET /api/v1/config`
+  accepts. Any other `scope` string gets 400 `CONFIG_REQUEST_INVALID`
+  ("invalid scope"), and the config store is neither read nor written. The
+  gateway reads its MCP argument-redaction rules from scope `gateway`; that
+  scope is not written through this endpoint (task-13eb1d1e).
+- Jobs: a submit whose idempotency key matches a legacy unscoped key
+  (`job:idempotency:{key}`) reuses that key's job only when the job's stored
+  tenant equals the caller's tenant. When the job's tenant cannot be read,
+  for example after its metadata expires (`JOB_META_TTL`, 7 days by default),
+  the submit is handled as a new job under the caller's tenant-scoped key
+  (task-e9209d0e).
+
+- Policy audit: each entry records a tenant: the job's tenant for job
+  entries, otherwise the tenant of a caller without cross-tenant access.
+  For callers without cross-tenant access, `GET /api/v1/policy/audit` lists
+  only entries recorded for their own tenant. Entries recorded before this
+  release carry no tenant and are listed only to callers with cross-tenant
+  access (task-1dbaae72).
+
 - `cordumctl governance tail` records a decision only from a `sys.audit.export` packet whose service token verifies as the audit export consumer requires: an `api-gateway` or `cordum-scheduler` token under the control-plane keys (`CORDUM_POLICY_PUBLIC_KEY_*`), or a publisher's token under its own `CORDUM_AUDIT_PUBLIC_KEY_*` key. The tail reads these keys from its environment, like the gateway. Other packets are counted as `refused` and write nothing (task-876183dc).
 
 - In production mode, the scheduler applies the API gateway's cancel and
@@ -1592,6 +2107,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   `approval_ref`, then retry with `_approval_ref`.
 - The governed MCP demo worker retries a `429` on the approval poll, and its
   README lists the MCP, agent identity and endpoint prerequisites.
+- Schemas: a new schema id belongs to the tenant that registers it. A caller
+  bound to one tenant lists and reads platform schemas and its own tenant's;
+  another tenant's schema, like an id with no schema, answers `404` to a read
+  or delete. A register over another tenant's id, and a register over or
+  delete of a platform schema, answer `403`. Schemas registered before this
+  release, by pack install or by a cross-tenant caller, are platform schemas:
+  every tenant can read them and only a cross-tenant caller can change or
+  delete them (task-01abd084).
+- Schemas: a tenant-bound register, read or delete checks the owner tenant and
+  acts on the schema document in one atomic Redis step. The owner tenant of a
+  schema id is stored at `cordum:schema:owner:{schema:<id>}`, in the same Redis
+  Cluster hash slot as the document (task-3963d7b0).
+- Schemas: a tenant-bound delete of an id that no tenant owns takes its answer
+  from the atomic Redis step that checks the owner and removes the document
+  (task-d2fbe1d4).
+- Schemas: a tenant-bound schema list includes an id only when one atomic
+  Redis read shows the id's document and an owner of none or the caller
+  (task-240cdf5c).
 - Edge approvals: a held MCP call whose arguments differ from a still-pending
   hold of the same tool in the same session now gets its own approval ref. It
   used to get the first hold's ref, so resuming it failed with `-32096`
@@ -1674,6 +2207,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ### CI and documentation
 
 - `go test ./...` checks marked env names, defaults and endpoints in the docs, and Platform Smoke runs the quickstart's marked commands against its stack and counts the rest with reasons.
+- The docs check (`tools/docscheck`) closes a code fence only at a closing line indented by at most 3 spaces, and checks a `curl -G` or `curl --get` example that sends data as GET. Combined short flags such as `-sG` are not parsed (task-17cc8197).
 - Five review corrections (task-127a7dba). The VS Code Copilot MCP quickstart asks for a static API key with a configured principal, because the generated `mcp.json` carries the credential only in `X-API-Key`. The data-inventory contract test binds a JetStream stream name to the innermost function parameter that declares it, so a parameter that shadows a file-level const no longer reads as that const's value. The A2A governed demo fails whenever the worker log names the denied job. The configuration reference states that `POLICY_CHECK_FAIL_MODE=open` makes the scheduler refuse to start under CAP-PRODUCTION. The release Alpine upgrade guard reads each word before `apk upgrade --no-cache` after removing quotes and backslashes, so `"exit" 0`, `\exit 0` and `e"xi"t 0` fail closed.
 - The workflow credential scanner no longer reports `SOURCE_OVERSIZE` for a locally built native binary that a workflow runs, such as the `bin/cordumctl` that three demo workflows run for `generate-certs`, so a clean checkout and a built one scan the same. A file over the 256 KiB source bound counts as a program on an exec edge only when it starts with an ELF, PE or Mach-O header and has a NUL byte in its first line. An oversized script, and a `source` or `bash` edge to any oversized file, still report `SOURCE_OVERSIZE` (task-13b4b48c).
 - Added `docs/contract/threat-model.md`, the platform threat model for the M0 security contract: assets, adversaries, trust boundaries, a trusted-component inventory covering every `cmd/` service, reference-monitor properties with their current status, five explicit non-promises and the deployment boundary. Documentation only; no behavior changes.
@@ -1715,6 +2249,62 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - Restore docs: select per-store backup ids and state their consistency limit;
   stop backup and retention Jobs before restoring; validate both stream snapshots
   before deleting either stream and stop at the first restore error (task-35d87632).
+
+## [v1.3.3] - 2026-11-26
+
+Security patch release: the v1.3.2 tag plus the fixes of #605 and the label
+handling of #590, adapted to the `release/1.3` branch.
+
+### Security
+
+#### Policy scope, agent identity and job source come from server-side sources only (2026-11-26)
+
+- Landed on main in #605 (989dcafa4).
+- Safety Kernel: the kernel chose the rule section of a job from its topic and
+  from its MCP labels (`mcp.server`, `mcp_tool`, `mcpAction` and the other
+  alias names). Labels come from the client. A job that declares an MCP call
+  is now checked against the same rules as a job without the labels, plus
+  the rules with `match.mcp` lists, in the order the policy lists them.
+- Edge evaluate: the policy mapper now also drops `agent_id`,
+  `secrets_present`, the `mcp` alias names and the workflow and job scope
+  labels from request and session labels. The gateway sets `agent_id` from
+  the worker link of the principal. The `workflow_run_id` and `job_id` of a
+  session stay on the event as evidence and no longer select workflow or job
+  override rules.
+- Job submit: `_source=pack` is set only when a principal with a worker link
+  sends a `pack_id`. Every other caller gets `_source=api`.
+- Job submit and workflow steps (label handling of #590): HTTP and gRPC job
+  submit drop client labels that only Cordum services write (`approval_*`,
+  `gate_type`, `cordum.bus_msg_id`, `policy.attachment_id` and the workflow
+  context). The workflow engine drops them, and the `_` system labels, from
+  the route labels of a step.
+- Affected: 1.0.0 through 1.3.2.
+- Operators: upgrade. See `docs/release-notes/v1.3.3.md` for the behavior
+  changes.
+
+## [v1.3.2] - 2026-11-25
+
+Security patch release: the v1.3.1 tag plus one fix, cherry-picked from main
+onto the `release/1.3` branch.
+
+### Security
+
+#### Edge evaluate no longer passes client-supplied system labels to the Safety Kernel (2026-11-25, GHSA-j33m-mr27-pmw3)
+
+- Landed on main in #603 (3a9c9e1f).
+- `POST /api/v1/edge/evaluate` passed request and session labels with a `_`
+  prefix to the Safety Kernel. With `CORDUM_DELEGATION_POLICY_ENABLED=true`,
+  the kernel read forged `_delegation.*` labels as gateway-verified delegation
+  metadata. A caller with `jobs:write` could then change the result of rules
+  that use `match.delegation` or a `delegation.*` predicate on
+  `job.edge.action`.
+- The Edge policy mapper now drops every untrusted label with a `_` prefix,
+  which is the rule the gateway already applies on job submit. Each drop
+  increments `cordum_edge_request_labels_stripped_total{namespace="_"}`.
+- Affected: 1.0.0 through 1.3.1, only when delegation policy is enabled and a
+  policy bundle has delegation rules that match `job.edge.action`.
+- Operators: upgrade. No configuration change is necessary.
+- Reported by Yuchen Xue (theodorically).
 
 ## [v1.3.1] - 2026-11-11
 

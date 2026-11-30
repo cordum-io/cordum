@@ -22,6 +22,7 @@ var (
 // parseDotEnv parses .env content as Compose does. Lines starting with # are
 // skipped, and a statement may start with "export ". A key (letters, digits and
 // _ . - [ ]) ends at = or :, and a key alone on its line takes lookup's value.
+// An export-only line with optional in-line space and a line break defines nothing.
 // An unquoted value runs to the end of the line, drops a " #" comment and is
 // interpolated. A single-quoted value is literal apart from \'. A double-quoted
 // value takes the \a \b \f \n \r \t \v \\ \" \$ and \0nnn escapes, then is interpolated.
@@ -53,6 +54,9 @@ func parseDotEnv(content string, lookup func(string) (string, bool)) (map[string
 			return nil, fmt.Errorf("line %d: %w", line, err)
 		}
 		rest = next
+		if key == "" {
+			continue
+		}
 		if !inherited {
 			out[key] = value
 		} else if v, ok := lookup(key); ok {
@@ -65,6 +69,9 @@ func parseDotEnv(content string, lookup func(string) (string, bool)) (map[string
 func parseDotEnvStatement(src string, resolve func(string) (string, bool)) (key, value string, inherited bool, rest string, err error) {
 	if after, ok := strings.CutPrefix(src, "export"); ok && after != "" && strings.ContainsRune(" \t\n\f\r", rune(after[0])) {
 		src = strings.TrimLeftFunc(after, isDotEnvSpace)
+		if strings.HasPrefix(src, "\n") {
+			return "", "", false, src[1:], nil
+		}
 	}
 	end := len(src)
 	for i, r := range src {
@@ -283,6 +290,11 @@ func fillEmptyEnvDefinitions(content string, generated []string) (string, []stri
 		key, value, inherited, next, err := parseDotEnvStatement(src, resolve)
 		if err != nil {
 			return "", nil, err
+		}
+		if key == "" {
+			out.WriteString(src[:len(src)-len(next)])
+			rest = next
+			continue
 		}
 		if inherited {
 			value, _ = composeLookupEnv(key)

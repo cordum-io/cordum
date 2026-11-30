@@ -556,6 +556,7 @@ func (g *governanceRuntime) appendDecisionIndexes(ctx context.Context, keys []st
 		pipe.ZAdd(ctx, key, redis.Z{Score: score, Member: recordID})
 		if g.decisionTTL > 0 {
 			pipe.ZRemRangeByScore(ctx, key, "-inf", cutoff)
+			pipe.Expire(ctx, key, g.decisionTTL)
 		}
 	}
 	_, err := pipe.Exec(ctx)

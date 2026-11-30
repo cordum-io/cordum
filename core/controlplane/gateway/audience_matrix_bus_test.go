@@ -11,6 +11,7 @@ import (
 	"github.com/cordum/cordum/core/auth/servicetoken"
 	"github.com/cordum/cordum/core/controlplane/scheduler"
 	"github.com/cordum/cordum/core/controlplane/workercredentials"
+	"github.com/cordum/cordum/core/model"
 	capsdk "github.com/cordum/cordum/core/protocol/capsdk"
 	pb "github.com/cordum/cordum/core/protocol/pb/v1"
 	"github.com/cordum/cordum/tests/identity"
@@ -76,6 +77,15 @@ func TestAudienceMatrixBusGatewayStream(t *testing.T) {
 	client := registerGatewayEdgeStreamClient(t, m.s, "", true)
 	identity.Run(t, identity.BusGatewayStream, func(t *testing.T, c identity.Credential) identity.Result {
 		job, worker := "job-matrix-stream-"+string(c), "worker-matrix-stream-"+string(c)
+		if err := m.s.jobStore.SetJobMeta(context.Background(), &pb.JobRequest{JobId: job, TenantId: matrixTenant}); err != nil {
+			t.Fatalf("record job tenant: %v", err)
+		}
+		if err := m.s.jobStore.SetState(context.Background(), job, model.JobStateRunning); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := m.s.jobStore.BeginDispatch(context.Background(), job, worker, matrixTenant); err != nil {
+			t.Fatal(err)
+		}
 		sender := worker
 		if c == identity.ServiceToken {
 			sender = matrixServiceSender
@@ -191,12 +201,13 @@ func (m *audienceMatrix) matrixDLQ(t *testing.T, p *pb.BusPacket, jobID string) 
 }
 
 // matrixRelayed counts the events client receives for jobID up to a sentinel
-// queued after them, so an event still in flight never reads as dropped.
+// queued after them for the client's tenant, so an event still in flight never
+// reads as dropped.
 func (m *audienceMatrix) matrixRelayed(t *testing.T, client *wsClient, jobID string) int {
 	t.Helper()
 	sentinel := []byte("matrix-sentinel-" + matrixRandom(t))
 	deadline := time.Now().Add(5 * time.Second)
-	for !m.s.enqueueWSEvent(sentinel, "", "") {
+	for !m.s.enqueueWSEvent(sentinel, client.tenant, "") {
 		if time.Now().After(deadline) {
 			t.Fatalf("stream sentinel not queued")
 		}

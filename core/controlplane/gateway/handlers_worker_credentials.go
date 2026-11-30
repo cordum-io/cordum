@@ -164,6 +164,19 @@ func (s *server) handleCreateWorkerCredential(w http.ResponseWriter, r *http.Req
 	if createdBy == "" {
 		createdBy = "admin"
 	}
+	action := "create"
+	if existing != nil {
+		action = "rotate"
+	}
+	// Admission comes first; a later issuance failure does not make this a success receipt.
+	if err := s.appendPolicyAudit(r.Context(), policybundles.PolicyAuditEntry{
+		Action: action, ResourceType: "worker_credential", ResourceID: req.WorkerID, ResourceName: req.WorkerID,
+		Tenant: tenant, ActorID: policybundles.PolicyActorID(r), Role: policybundles.PolicyRole(r),
+		Message: "authorize " + action + " worker credential " + req.WorkerID,
+	}); err != nil {
+		writeErrorJSON(w, http.StatusInternalServerError, "worker credential not issued: its audit entry was not stored")
+		return
+	}
 	issued, err := s.workerCredentialStore.CreateWithLimit(r.Context(), workercredentials.IssueInput{
 		TenantID:          tenant,
 		WorkerID:          req.WorkerID,
@@ -179,6 +192,8 @@ func (s *server) handleCreateWorkerCredential(w http.ResponseWriter, r *http.Req
 		ConnectedWorkers: s.connectedWorkerCount(),
 	})
 	if err != nil {
+		// Refusal record for the entry above; the answer is already non-2xx.
+		s.appendAuditEntryNamed(r.Context(), action+"_failed", "worker_credential", req.WorkerID, req.WorkerID, policybundles.PolicyActorID(r), policybundles.PolicyRole(r), action+" worker credential "+req.WorkerID+" failed")
 		var limitErr *licensing.TierLimitError
 		if errors.As(err, &limitErr) {
 			writeTierLimitJSON(w, limitErr)
@@ -218,12 +233,6 @@ func (s *server) handleCreateWorkerCredential(w http.ResponseWriter, r *http.Req
 	}
 
 	s.publishConfigChanged("system", "workers")
-	action := "create"
-	verb := "create"
-	if existing != nil {
-		action = "rotate"
-		verb = "rotate"
-	}
 	slog.Info("worker credential issued",
 		"worker_id", req.WorkerID,
 		"created_by", createdBy,
@@ -233,7 +242,6 @@ func (s *server) handleCreateWorkerCredential(w http.ResponseWriter, r *http.Req
 		"allowed_pools", len(req.AllowedPools),
 		"allowed_topics", len(req.AllowedTopics),
 	)
-	s.appendAuditEntryNamed(r.Context(), action, "worker_credential", req.WorkerID, req.WorkerID, policybundles.PolicyActorID(r), policybundles.PolicyRole(r), verb+" worker credential "+req.WorkerID)
 
 	status := http.StatusCreated
 	if existing != nil {
@@ -311,7 +319,14 @@ func (s *server) handleDeleteWorkerCredential(w http.ResponseWriter, r *http.Req
 		"actor", policybundles.PolicyActorID(r),
 		"role", policybundles.PolicyRole(r),
 	)
-	s.appendAuditEntryNamed(r.Context(), "revoke", "worker_credential", workerID, workerID, policybundles.PolicyActorID(r), policybundles.PolicyRole(r), "revoke worker credential "+workerID)
+	// Must complete: never restore authority when evidence is unavailable.
+	if err := s.appendPolicyAudit(r.Context(), policybundles.PolicyAuditEntry{
+		Action: "revoke", ResourceType: "worker_credential", ResourceID: workerID, ResourceName: workerID,
+		Tenant: tenant, ActorID: policybundles.PolicyActorID(r), Role: policybundles.PolicyRole(r),
+		Message: "revoke worker credential " + workerID,
+	}); err != nil {
+		w.Header().Set("Cordum-Audit-Status", "unavailable")
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -216,6 +216,15 @@ func (b *NatsBus) ProductionTransportReady() bool {
 	return b != nil && b.productionTransportReady
 }
 
+// AckWait is how long JetStream waits for an ack before it redelivers a
+// message. A nil receiver reports zero.
+func (b *NatsBus) AckWait() time.Duration {
+	if b == nil {
+		return 0
+	}
+	return b.ackWait
+}
+
 // natsApplyAuth reads auth env vars and appends the appropriate NATS option.
 // Returns true if any auth mechanism was configured.
 func natsApplyAuth(opts *[]nats.Option) bool {
@@ -540,6 +549,9 @@ func (b *NatsBus) SubscribeWithContext(subject, queue string, handler func(conte
 	if err != nil {
 		return fmt.Errorf("subscribe %s: %w", subject, err)
 	}
+	if err := b.flushSubscribe(sub, subject); err != nil {
+		return err
+	}
 	if !b.trackSub(sub) {
 		_ = sub.Drain()
 		return errors.New("bus is draining")
@@ -567,12 +579,13 @@ func (b *NatsBus) jsCallbackCtx(
 				ctx = context.WithValue(ctx, publishedAtKey{}, meta.Timestamp)
 			}
 		}
-		packet, authority, action, delay, proceed := preAdmitRawPacket(ctx, admit, msg.Subject, msg.Data)
+		admission, action, delay, proceed := preAdmitRawPacket(ctx, admit, msg.Subject, msg.Data)
 		if !proceed {
 			b.settleRawAdmission(msg, subject, action, delay)
 			return
 		}
 		if b.terminateMaxDelivery(msg, subject, numDelivered) {
+			admission.settle(RawAdmissionFailed)
 			return
 		}
 
@@ -583,9 +596,11 @@ func (b *NatsBus) jsCallbackCtx(
 			exists, err := b.redis.Exists(rCtx, pKey).Result()
 			rCancel()
 			if err != nil {
+				admission.settle(RawAdmissionReleased)
 				_ = msg.NakWithDelay(2 * time.Second)
 				return
 			} else if exists > 0 {
+				admission.settle(RawAdmissionSucceeded)
 				_ = msg.Ack()
 				return
 			}
@@ -598,7 +613,7 @@ func (b *NatsBus) jsCallbackCtx(
 		}
 
 		action, delay = processAfterRawAdmission(
-			ctx, admit != nil, packet, authority, msg.Subject, msg.Data, handler, numDelivered,
+			ctx, admit != nil, admission, msg.Subject, msg.Data, handler, numDelivered,
 		)
 
 		if b.redis != nil && streamSeq > 0 {
@@ -742,12 +757,13 @@ func (b *NatsBus) subscribe(subject, queue string, handler func(*pb.BusPacket) e
 				streamSeq = meta.Sequence.Stream
 			}
 			ctx := context.Background()
-			packet, authority, action, delay, proceed := preAdmitRawPacket(ctx, admit, msg.Subject, msg.Data)
+			admission, action, delay, proceed := preAdmitRawPacket(ctx, admit, msg.Subject, msg.Data)
 			if !proceed {
 				b.settleRawAdmission(msg, subject, action, delay)
 				return
 			}
 			if b.terminateMaxDelivery(msg, subject, numDelivered) {
+				admission.settle(RawAdmissionFailed)
 				return
 			}
 			if numDelivered > 50 {
@@ -764,10 +780,12 @@ func (b *NatsBus) subscribe(subject, queue string, handler func(*pb.BusPacket) e
 				rCancel()
 				if err != nil {
 					slog.Error("bus: idempotency check failed, nak-ing for retry", "subject", subject, "stream_seq", streamSeq, "err", err)
+					admission.settle(RawAdmissionReleased)
 					_ = msg.NakWithDelay(2 * time.Second)
 					return
 				} else if exists > 0 {
 					// Already processed — just Ack and skip.
+					admission.settle(RawAdmissionSucceeded)
 					if ackErr := msg.Ack(); ackErr != nil {
 						slog.Warn("bus: ack dedup failed", "subject", subject, "stream_seq", streamSeq, "err", ackErr)
 					}
@@ -784,7 +802,7 @@ func (b *NatsBus) subscribe(subject, queue string, handler func(*pb.BusPacket) e
 			}
 
 			action, delay = processAfterRawAdmission(
-				ctx, admit != nil, packet, authority, msg.Subject, msg.Data, contextualHandler(handler), numDelivered,
+				ctx, admit != nil, admission, msg.Subject, msg.Data, contextualHandler(handler), numDelivered,
 			)
 
 			// Clear in-flight tracking after processing.
@@ -880,6 +898,9 @@ func (b *NatsBus) subscribe(subject, queue string, handler func(*pb.BusPacket) e
 		if err != nil {
 			return nil, fmt.Errorf("subscribe %s: %w", subject, err)
 		}
+		if err := b.flushSubscribe(sub, subject); err != nil {
+			return nil, err
+		}
 		if !b.trackSub(sub) {
 			_ = sub.Drain()
 			return nil, errors.New("bus is draining")
@@ -890,11 +911,26 @@ func (b *NatsBus) subscribe(subject, queue string, handler func(*pb.BusPacket) e
 	if err != nil {
 		return nil, fmt.Errorf("subscribe %s: %w", subject, err)
 	}
+	if err := b.flushSubscribe(sub, subject); err != nil {
+		return nil, err
+	}
 	if !b.trackSub(sub) {
 		_ = sub.Drain()
 		return nil, errors.New("bus is draining")
 	}
 	return sub, nil
+}
+
+// flushSubscribe returns once the server has registered a core-NATS
+// subscription. Subscribe only queues it in the client buffer, so a publish from
+// another connection could arrive first and be dropped. On error the
+// subscription is drained and must not be used.
+func (b *NatsBus) flushSubscribe(sub *nats.Subscription, subject string) error {
+	if err := b.nc.Flush(); err != nil {
+		_ = sub.Drain()
+		return fmt.Errorf("subscribe %s flush: %w", subject, err)
+	}
+	return nil
 }
 
 // trackSub appends a subscription unless shutdown has started.
@@ -1167,8 +1203,9 @@ func (b *NatsBus) initJetStreamFromEnv() {
 			slog.Info("bus: jetstream stream ensured", "stream", name, "subjects", subjects, "max_age", maxAge) // #nosec G706 -- structured slog, name is from internal config
 			return
 		}
-		// Stream may already exist; treat that as success.
-		if _, infoErr := js.StreamInfo(name); infoErr == nil {
+		// The stream already exists: apply the configured retention to it.
+		if info, infoErr := js.StreamInfo(name); infoErr == nil {
+			reconcileStreamMaxAge(js, info, maxAge)
 			return
 		}
 		slog.Error("bus: jetstream ensure stream failed", "stream", name, "err", err)
@@ -1180,6 +1217,23 @@ func (b *NatsBus) initJetStreamFromEnv() {
 	b.jsEnabled = true
 	b.ackWait = ackWait
 	slog.Info("bus: jetstream enabled", "ack_wait", ackWait, "replicas", replicas)
+}
+
+// reconcileStreamMaxAge sets an existing stream's MaxAge to the configured one.
+// UpdateStream edits the stream in place, keeping its messages and sequence
+// numbers; the server then removes only messages older than the new MaxAge.
+// Every other field keeps the stream's current value.
+func reconcileStreamMaxAge(js nats.JetStreamContext, info *nats.StreamInfo, maxAge time.Duration) {
+	if info.Config.MaxAge == maxAge {
+		return
+	}
+	cfg := info.Config
+	cfg.MaxAge = maxAge
+	if _, err := js.UpdateStream(&cfg); err != nil {
+		slog.Error("bus: jetstream stream max age update failed", "stream", cfg.Name, "max_age", maxAge, "err", err)
+		return
+	}
+	slog.Info("bus: jetstream stream max age updated", "stream", cfg.Name, "old_max_age", info.Config.MaxAge, "new_max_age", maxAge)
 }
 
 // isDurableSubject returns true for subjects that need JetStream persistence.

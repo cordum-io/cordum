@@ -20,6 +20,7 @@ import (
 	"github.com/cordum/cordum/core/controlplane/gateway/auth"
 	"github.com/cordum/cordum/core/controlplane/gateway/policybundles"
 	"github.com/cordum/cordum/core/licensing"
+	"github.com/google/uuid"
 )
 
 // ---------------------------------------------------------------------------
@@ -483,7 +484,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		if err == nil && user != nil {
 			// Brute-force protection: check throttle before password validation.
 			if redisStore, ok := userStore.(*auth.RedisUserStore); ok {
-				if err := redisStore.CheckLoginThrottle(r.Context(), username, clientIP(r)); err != nil {
+				if err := redisStore.CheckLoginThrottle(r.Context(), tenant, username, clientIP(r)); err != nil {
 					// Same shape as wrong-password — rate-limit must not be a
 					// user-enumeration oracle. Spend bcrypt time and emit
 					// AUTH_INVALID_CREDENTIALS; slog.Warn retains the throttle
@@ -505,7 +506,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 				s.spendLoginTimingHash(password)
 				s.emitAuthFailure(r, username, "password", "user_disabled")
 				if redisStore, ok := userStore.(*auth.RedisUserStore); ok {
-					redisStore.RecordFailedLogin(r.Context(), username, clientIP(r))
+					redisStore.RecordFailedLogin(r.Context(), tenant, username, clientIP(r))
 				}
 				writeJSONError(w, http.StatusUnauthorized, errorCodeAuthInvalidCredentials, "invalid credentials")
 				return
@@ -514,7 +515,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			if userStore.ValidatePassword(r.Context(), user, password) {
 				// User/password authentication successful — clear failed counter.
 				if redisStore, ok := userStore.(*auth.RedisUserStore); ok {
-					redisStore.ClearFailedLogins(r.Context(), username, clientIP(r))
+					redisStore.ClearFailedLogins(r.Context(), tenant, username, clientIP(r))
 				}
 				resp, err := buildUserLoginResponse(r.Context(), user)
 				if err != nil {
@@ -539,7 +540,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			// Password validation failed — record the attempt and emit audit event.
 			s.emitAuthFailure(r, username, "password", "invalid_credentials")
 			if redisStore, ok := userStore.(*auth.RedisUserStore); ok {
-				redisStore.RecordFailedLogin(r.Context(), username, clientIP(r))
+				redisStore.RecordFailedLogin(r.Context(), tenant, username, clientIP(r))
 			}
 		} else if err != nil && !errors.Is(err, auth.ErrUserNotFound) {
 			s.spendLoginTimingHash(password)
@@ -814,7 +815,10 @@ func (s *server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.appendAuditEntryNamed(r.Context(), "change_password", "user", authCtx.PrincipalID, user.Username, authCtx.PrincipalID, authCtx.Role, "change password")
+	if err := s.appendNamedAuditEntry(r.Context(), "change_password", "user", authCtx.PrincipalID, user.Username, authCtx.PrincipalID, authCtx.Role, "change password"); err != nil {
+		writeErrorJSON(w, http.StatusInternalServerError, "password changed but its audit entry was not stored")
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -918,7 +922,10 @@ func (s *server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.appendAuditEntryNamed(r.Context(), "create", "user", user.ID, user.Username, authCtx.PrincipalID, authCtx.Role, "create user "+user.Username)
+	if err := s.appendNamedAuditEntry(r.Context(), "create", "user", user.ID, user.Username, authCtx.PrincipalID, authCtx.Role, "create user "+user.Username); err != nil {
+		writeErrorJSON(w, http.StatusInternalServerError, "user created but its audit entry was not stored")
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	writeJSON(w, AuthUser{
@@ -1046,7 +1053,10 @@ func (s *server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.appendAuditEntryNamed(r.Context(), "update", "user", userID, updated.Username, authCtx.PrincipalID, authCtx.Role, "update user "+updated.Username)
+	if err := s.appendNamedAuditEntry(r.Context(), "update", "user", userID, updated.Username, authCtx.PrincipalID, authCtx.Role, "update user "+updated.Username); err != nil {
+		writeErrorJSON(w, http.StatusInternalServerError, "user updated but its audit entry was not stored")
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	writeJSON(w, userResponse(updated))
 }
@@ -1107,6 +1117,7 @@ func (s *server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Must complete: the delete removes authority, so a lost entry is only logged (ERROR).
 	s.appendAuditEntryNamed(r.Context(), "delete", "user", userID, user.Username, authCtx.PrincipalID, authCtx.Role, "delete user "+user.Username)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1173,7 +1184,10 @@ func (s *server) handleChangeUserPassword(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	s.appendAuditEntryNamed(r.Context(), "change_password", "user", userID, user.Username, authCtx.PrincipalID, authCtx.Role, "admin changed password for "+user.Username)
+	if err := s.appendNamedAuditEntry(r.Context(), "change_password", "user", userID, user.Username, authCtx.PrincipalID, authCtx.Role, "admin changed password for "+user.Username); err != nil {
+		writeErrorJSON(w, http.StatusInternalServerError, "password changed but its audit entry was not stored")
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1403,11 +1417,21 @@ func (s *server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mk := &auth.ManagedKey{
+		ID:        uuid.NewString(),
 		Name:      req.Name,
 		Tenant:    tenant,
 		Scopes:    scopes,
 		CreatedAt: time.Now().UTC(),
 		ExpiresAt: expiresAt,
+	}
+	// Admission is durable before any key or index is written; it is not an issuance receipt.
+	if err := s.appendPolicyAudit(r.Context(), policybundles.PolicyAuditEntry{
+		Action: "create", ResourceType: "api_key", ResourceID: mk.ID, ResourceName: mk.Name,
+		Tenant: tenant, ActorID: policybundles.PolicyActorID(r), Role: policybundles.PolicyRole(r),
+		Message: "authorize create api key: " + mk.Name,
+	}); err != nil {
+		writeErrorJSON(w, http.StatusInternalServerError, "API key not created: its audit entry was not stored")
+		return
 	}
 
 	if parentID == "" {
@@ -1430,7 +1454,6 @@ func (s *server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.appendAuditEntryNamed(r.Context(), "create", "api_key", mk.ID, mk.Name, policybundles.PolicyActorID(r), policybundles.PolicyRole(r), "create api key: "+mk.Name)
 	s.emitAPIKeyCreated(r, mk)
 
 	w.Header().Set("Content-Type", "application/json")
@@ -1468,7 +1491,14 @@ func (s *server) handleRevokeKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.appendAuditEntryNamed(r.Context(), "revoke", "api_key", id, "", policybundles.PolicyActorID(r), policybundles.PolicyRole(r), "revoke api key: "+id)
+	// Must complete: never restore authority when evidence is unavailable.
+	if err := s.appendPolicyAudit(r.Context(), policybundles.PolicyAuditEntry{
+		Action: "revoke", ResourceType: "api_key", ResourceID: id,
+		Tenant: tenant, ActorID: policybundles.PolicyActorID(r), Role: policybundles.PolicyRole(r),
+		Message: "revoke api key: " + id,
+	}); err != nil {
+		w.Header().Set("Cordum-Audit-Status", "unavailable")
+	}
 	s.emitAPIKeyRevoked(r, id, tenant)
 	w.WriteHeader(http.StatusNoContent)
 }

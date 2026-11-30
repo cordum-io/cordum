@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -19,6 +20,7 @@ import (
 	"github.com/cordum/cordum/core/controlplane/gateway/auth"
 	"github.com/cordum/cordum/core/controlplane/gateway/packs"
 	"github.com/cordum/cordum/core/controlplane/gateway/policybundles"
+	"github.com/cordum/cordum/core/controlplane/safetykernel"
 	"github.com/cordum/cordum/core/infra/config"
 	"github.com/cordum/cordum/core/infra/timeutil"
 	"github.com/cordum/cordum/core/licensing"
@@ -221,10 +223,8 @@ func (s *server) handlePolicyOutputStats(w http.ResponseWriter, r *http.Request)
 	var lastCheckMicros int64
 
 	for _, job := range jobs {
-		if tenant := strings.TrimSpace(job.Tenant); tenant != "" {
-			if err := s.requireTenantAccess(r, tenant); err != nil {
-				continue
-			}
+		if !s.jobTenantAllowed(r, job.Tenant) {
+			continue
 		}
 		record, err := s.jobStore.GetOutputDecision(r.Context(), job.ID)
 		if err != nil || record.Decision == "" {
@@ -470,6 +470,18 @@ type policyBundleDetailWithShadow struct {
 	Shadow *policyshadow.ShadowPolicySummary `json:"shadow,omitempty"`
 }
 
+func validatePolicyBundleCandidate(bundleID, content string) error {
+	policy, err := config.ParseSafetyPolicy([]byte(policybundles.SanitizePolicyBundleYAML(content)))
+	if err == nil {
+		// The gateway has no scanner registry; references are checked at reload.
+		err = safetykernel.ValidatePolicyCandidate(policy, nil)
+	}
+	if err != nil {
+		return fmt.Errorf("policy bundle %q: %w", bundleID, err)
+	}
+	return nil
+}
+
 func (s *server) handlePutPolicyBundle(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStoreAndPermissionOrRole(w, r, auth.PermPolicyWrite, []string{"admin"}, s.configSvc) {
 		return
@@ -493,8 +505,8 @@ func (s *server) handlePutPolicyBundle(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, "content required")
 		return
 	}
-	if _, err := config.ParseSafetyPolicy([]byte(content)); err != nil {
-		writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, fmt.Sprintf("invalid policy content: %v", err))
+	if err := validatePolicyBundleCandidate(bundleID, content); err != nil {
+		writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, err.Error())
 		return
 	}
 
@@ -744,6 +756,17 @@ func (s *server) handlePublishPolicyBundles(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, err.Error())
 		return
 	}
+	var problems []error
+	for _, bundleID := range slices.Sorted(maps.Keys(bundles)) {
+		// PolicyBundleContent uses BundleEnabled, including its default-on rule.
+		if content, ok := policybundles.PolicyBundleContent(bundles[bundleID]); ok && strings.TrimSpace(content) != "" {
+			problems = append(problems, validatePolicyBundleCandidate(bundleID, content))
+		}
+	}
+	if err := errors.Join(problems...); err != nil {
+		writeJSONError(w, http.StatusBadRequest, errorCodePolicyValidationFailed, err.Error())
+		return
+	}
 	after, afterErr := buildPolicyBundleSnapshot(bundles, body.Note)
 	if err := errors.Join(beforeErr, afterErr); err != nil {
 		writeInternalError(w, r, "policy operation", err)
@@ -873,8 +896,12 @@ func (s *server) handleListPolicyAudit(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, r, "policy operation", err)
 		return
 	}
+	scopeTenant, scoped := s.policyAuditListScope(r)
 	filtered := make([]policybundles.PolicyAuditEntry, 0, len(entries))
 	for _, entry := range entries {
+		if scoped && (entry.Tenant == "" || entry.Tenant != scopeTenant) {
+			continue
+		}
 		if ruleID != "" && !strings.EqualFold(strings.TrimSpace(entry.ResourceID), ruleID) {
 			continue
 		}
@@ -949,10 +976,8 @@ func (s *server) listOutputPolicyAudit(r *http.Request, ruleID string, limit int
 		if job.State != model.JobStateQuarantined {
 			continue
 		}
-		if tenant := strings.TrimSpace(job.Tenant); tenant != "" {
-			if err := s.requireTenantAccess(r, tenant); err != nil {
-				continue
-			}
+		if !s.jobTenantAllowed(r, job.Tenant) {
+			continue
 		}
 		record, err := s.jobStore.GetOutputDecision(r.Context(), job.ID)
 		if err != nil || record.Decision == "" {
@@ -1315,6 +1340,40 @@ func policyAuditEntriesFromDoc(doc *configsvc.Document) ([]policybundles.PolicyA
 	return entries, nil
 }
 
+// policyAuditTenant returns the tenant to record on entry: the job's stored
+// tenant for a job entry, otherwise the tenant of a caller without
+// cross-tenant access. It returns "" when neither is known.
+func (s *server) policyAuditTenant(ctx context.Context, entry policybundles.PolicyAuditEntry) string {
+	if entry.ResourceType == "job" {
+		if s.jobStore == nil {
+			return ""
+		}
+		tenant, err := s.jobStore.GetTenant(ctx, entry.ResourceID)
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(tenant)
+	}
+	if authCtx := auth.FromContext(ctx); authCtx != nil && !authCtx.AllowCrossTenant {
+		return strings.TrimSpace(authCtx.Tenant)
+	}
+	return ""
+}
+
+// policyAuditListScope returns the tenant r's caller may list entries of and
+// true, or false when auth is off or the caller has cross-tenant access. A
+// caller with no auth context is scoped to "", which no entry matches.
+func (s *server) policyAuditListScope(r *http.Request) (string, bool) {
+	if s.auth == nil {
+		return "", false
+	}
+	authCtx := auth.FromRequest(r)
+	if authCtx == nil {
+		return "", true
+	}
+	return strings.TrimSpace(authCtx.Tenant), !authCtx.AllowCrossTenant
+}
+
 // prependPolicyAuditEntry puts added, given in append order, first in doc's
 // entries list, newest first, and keeps the newest 500. A list that does not
 // parse leaves doc unchanged.
@@ -1344,22 +1403,34 @@ func prependPolicyAuditEntry(doc *configsvc.Document, added ...policybundles.Pol
 	return nil
 }
 
-// appendPolicyAudit stores entry in the policy audit log whatever happens to
+// storePolicyAudit stores entry in the policy audit log whatever happens to
 // the request context. It retries a concurrent change to the log, refuses to
 // replace an entries list it cannot parse, and logs and returns a failure.
-func (s *server) appendPolicyAudit(ctx context.Context, entry policybundles.PolicyAuditEntry) error {
+// The returned entry is normalized and stored; no SIEM event is sent.
+func (s *server) storePolicyAudit(ctx context.Context, entry policybundles.PolicyAuditEntry) (policybundles.PolicyAuditEntry, error) {
 	entry = normalizePolicyAuditEntry(entry)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), policyAuditTimeout)
 	defer cancel()
+	if entry.Tenant == "" {
+		entry.Tenant = s.policyAuditTenant(ctx, entry)
+	}
 	err := s.policyAudit.append(entry, func(batch []policybundles.PolicyAuditEntry) error {
 		return s.configSvc.SetWithRetry(ctx, configsvc.Scope(policybundles.PolicyAuditScope), policybundles.PolicyAuditID, policyAuditAttempts,
 			func(doc *configsvc.Document) error { return prependPolicyAuditEntry(doc, batch...) })
 	})
 	if err != nil {
 		slog.Error("policy audit entry not persisted", "action", entry.Action, "resource_type", entry.ResourceType, "resource_id", entry.ResourceID, "error", err)
-		return fmt.Errorf("policy bundle append audit: %w", err)
+		return policybundles.PolicyAuditEntry{}, fmt.Errorf("policy bundle append audit: %w", err)
 	}
+	return entry, nil
+}
 
+// appendPolicyAudit stores entry durably before exporting it to SIEM.
+func (s *server) appendPolicyAudit(ctx context.Context, entry policybundles.PolicyAuditEntry) error {
+	entry, err := s.storePolicyAudit(ctx, entry)
+	if err != nil {
+		return err
+	}
 	// Fan-out to SIEM exporter (non-blocking) after persistence.
 	if s.auditExporter != nil {
 		s.auditExporter.Send(policybundles.AuditEntryToSIEM(entry, s.tenant))
@@ -1379,6 +1450,9 @@ func (s *server) commitPolicyWithAudit(ctx context.Context, apply func(doc *conf
 	entry = normalizePolicyAuditEntry(entry)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), policyAuditTimeout)
 	defer cancel()
+	if entry.Tenant == "" {
+		entry.Tenant = s.policyAuditTenant(ctx, entry)
+	}
 	getOrNew := func(scope configsvc.Scope, id string) (*configsvc.Document, error) {
 		doc, err := s.configSvc.Get(ctx, scope, id)
 		if errors.Is(err, redis.Nil) {
@@ -1452,16 +1526,4 @@ func writePolicyCommitError(w http.ResponseWriter, r *http.Request, op string, e
 		return
 	}
 	writeInternalError(w, r, op, err)
-}
-
-func (s *server) appendAuditEntryNamed(ctx context.Context, action, resourceType, resourceID, resourceName, actorID, role, message string) {
-	_ = s.appendPolicyAudit(ctx, policybundles.PolicyAuditEntry{
-		Action:       action,
-		ResourceType: resourceType,
-		ResourceID:   resourceID,
-		ResourceName: resourceName,
-		ActorID:      actorID,
-		Role:         role,
-		Message:      message,
-	})
 }

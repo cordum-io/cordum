@@ -1,27 +1,38 @@
 import { useQuery } from "@tanstack/react-query";
 import { get } from "../api/client";
 
-// AuditVerifyGap mirrors the Go type in core/audit/chain_verify.go.
-// Kept as a plain interface so the dashboard does not depend on a
-// generated-type pipeline — the JSON shape is small and stable.
-export interface AuditVerifyGap {
-  at_seq: number;
-  type:
-    | "missing"
-    | "out_of_order"
-    | "hash_mismatch"
-    | "retention_trimmed";
+import type { AuditVerifyGap } from "../api/generated/model/auditVerifyGap";
+import type { AuditVerifyResult } from "../api/generated/model/auditVerifyResult";
+export type { AuditVerifyGap, AuditVerifyResult };
+
+export const AUDIT_GAP_LABEL: Record<AuditVerifyGap["type"], string> = {
+  missing: "Missing",
+  hash_mismatch: "Hash mismatch",
+  out_of_order: "Out of order",
+  retention_trimmed: "Retention trimmed",
+  hmac_missing: "Required signature missing",
+  hmac_mismatch: "Signature mismatch",
+  hmac_unverified: "Authentication unavailable",
+};
+
+export function isAuditFailureGap(gap: AuditVerifyGap): boolean {
+  return gap.type !== "retention_trimmed" && gap.type !== "hmac_unverified";
 }
 
-export interface AuditVerifyResult {
-  status: "ok" | "compromised" | "partial";
-  total_events: number;
-  verified_events: number;
-  gaps: AuditVerifyGap[];
-  retention_boundary_seq: number;
-  retention_window_hours?: number;
-  first_seq?: number;
-  last_seq?: number;
+// Hash linkage is not authentication. Never upgrade a server failure, and
+// fail closed on contradictory gaps or legacy payloads without HMAC evidence.
+export function auditDisplayState(data: AuditVerifyResult) {
+  const gaps = data.gaps ?? [];
+  if (data.status === "compromised" || gaps.some(isAuditFailureGap)) return "compromised";
+  if (gaps.some((g) => g.type === "hmac_unverified")) return "unavailable";
+  if (gaps.some((g) => g.type === "retention_trimmed")) return "partial";
+  if (data.status !== "ok") return "unavailable";
+  return data.integrity === "authenticated" && data.hmac_activated_seq > 0 &&
+    data.total_events > data.unauthenticated_events ? "ok" : "hash_only";
+}
+
+export function formatHmacActivation(seq: number | undefined): string {
+  return seq === undefined ? "Unknown" : seq > 0 ? `seq ${seq}` : "None";
 }
 
 export interface UseAuditChainVerifyOptions {
