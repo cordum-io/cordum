@@ -202,6 +202,15 @@ func (s *Service) Set(ctx context.Context, doc *Document) error {
 // Get fetches a config document at a given scope/id. A stored document that
 // is not the one at (scope, id) is returned as redis.Nil.
 func (s *Service) Get(ctx context.Context, scope Scope, id string) (*Document, error) {
+	doc, err := s.getDocument(ctx, scope, id)
+	if errors.Is(err, ErrTenantMismatch) {
+		return nil, redis.Nil
+	}
+	return doc, err
+}
+
+// getDocument retains ownership failures so write callbacks cannot run on an unowned document.
+func (s *Service) getDocument(ctx context.Context, scope Scope, id string) (*Document, error) {
 	if scope == "" {
 		return nil, fmt.Errorf("scope required")
 	}
@@ -214,7 +223,7 @@ func (s *Service) Get(ctx context.Context, scope Scope, id string) (*Document, e
 		return nil, fmt.Errorf("unmarshal doc: %w", err)
 	}
 	if !isDocumentAt(&doc, scope, id) {
-		return nil, redis.Nil
+		return nil, ErrTenantMismatch
 	}
 	return &doc, nil
 }
@@ -370,7 +379,7 @@ func (s *Service) ReplaceWithRetry(ctx context.Context, scope Scope, scopeID str
 
 func (s *Service) setWithRetry(ctx context.Context, scope Scope, scopeID string, maxAttempts int, preserve bool, applyFn func(doc *Document) error) error {
 	for attempt := range maxAttempts {
-		doc, err := s.Get(ctx, scope, scopeID)
+		doc, err := s.getDocument(ctx, scope, scopeID)
 		if err != nil {
 			if !errors.Is(err, redis.Nil) {
 				return fmt.Errorf("config get for retry: %w", err)

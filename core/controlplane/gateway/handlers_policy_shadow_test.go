@@ -13,7 +13,10 @@ import (
 	"github.com/cordum/cordum/core/configsvc"
 	"github.com/cordum/cordum/core/controlplane/gateway/auth"
 	"github.com/cordum/cordum/core/controlplane/gateway/packs"
+	"github.com/cordum/cordum/core/controlplane/gateway/policybundles"
+	"github.com/cordum/cordum/core/infra/config"
 	"github.com/cordum/cordum/core/policyshadow"
+	"github.com/stretchr/testify/require"
 )
 
 // roleEnforcingAuth is the test auth that turns requireRole into a
@@ -113,6 +116,52 @@ func shadowRequestRole(method, bundleID, tenant, role, body string) *http.Reques
 	req := shadowRequest(method, bundleID, tenant, body)
 	authCtx := &auth.AuthContext{Role: role, Tenant: tenant}
 	return req.WithContext(context.WithValue(req.Context(), auth.ContextKey{}, authCtx))
+}
+
+func TestPolicyShadow_CandidateValidationMatchesBundlePut(t *testing.T) {
+	for _, tc := range []struct {
+		name, pattern string
+		invalid       bool
+	}{
+		{"invalid-pattern", "[", true},
+		{"unsafe-pattern", "(a+)+", true},
+		{"valid-pattern", "release-[0-9]+", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, _ := newTestGateway(t)
+			content := candidateOutputContent(tc.pattern)
+			_, err := config.ParseSafetyPolicy([]byte(content))
+			require.NoError(t, err, "candidate must pass the old parse-only check")
+			id, putBundle := candidateWrite(t, s, "bundle", content)
+			seedActiveBundle(t, s, id)
+			before := snapshotPackKeyspace(t, s)
+			var bundleError struct{ Code, Error string }
+			if tc.invalid {
+				rec := putBundle()
+				candidateRequireRefusal(t, s, before, rec, "candidate-output")
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &bundleError))
+			}
+			rec := httptest.NewRecorder()
+			s.handlePutPolicyShadow(rec, shadowRequest(http.MethodPut, id, "default", shadowPostBody(content)))
+			stored, err := s.policyShadowStore.Get(context.Background(), "default", id)
+			require.NoError(t, err)
+			if !tc.invalid {
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				require.NotNil(t, stored)
+				require.Equal(t, policybundles.SanitizePolicyBundleYAML(content), stored.Content)
+				return
+			}
+			if stored != nil {
+				t.Errorf("refused candidate stored as shadow %q (HTTP %d)", stored.ShadowBundleID, rec.Code)
+			}
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			var shadowError struct{ Code, Error string }
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &shadowError))
+			require.Equal(t, bundleError.Code, shadowError.Code)
+			require.Equal(t, "invalid policy content: "+bundleError.Error, shadowError.Error)
+			require.Empty(t, diffPackKeyspace(before, snapshotPackKeyspace(t, s)), "refusal must not mutate the shadow or active bundle")
+		})
+	}
 }
 
 func TestPolicyShadow_ActivateGetDelete(t *testing.T) {
