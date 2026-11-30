@@ -10,6 +10,7 @@ import (
 
 	"github.com/cordum/cordum/core/audit"
 	"github.com/cordum/cordum/core/controlplane/gateway/auth"
+	"github.com/cordum/cordum/core/controlplane/gateway/policybundles"
 	"github.com/cordum/cordum/core/controlplane/scheduler"
 	"github.com/cordum/cordum/core/infra/registry"
 	"github.com/cordum/cordum/core/model"
@@ -53,6 +54,14 @@ func (s *server) handleRevokeWorkerSession(w http.ResponseWriter, r *http.Reques
 		)
 		writeErrorJSON(w, http.StatusInternalServerError, "revoke failed")
 		return
+	}
+	// Must complete: the session remains revoked even if its durable evidence fails.
+	if err := s.appendPolicyAudit(ctx, policybundles.PolicyAuditEntry{
+		Action: "revoke", ResourceType: "worker_session", ResourceID: id, ResourceName: id,
+		Tenant: tenant, ActorID: policybundles.PolicyActorID(r), Role: policybundles.PolicyRole(r),
+		Message: "revoke worker session " + id,
+	}); err != nil {
+		w.Header().Set("Cordum-Audit-Status", "unavailable")
 	}
 	s.emitWorkerTrustChangeAudit(ctx, id, tenant, r)
 	s.emitWorkerHandshakeRevokeAudit(ctx, id, tenant, r)

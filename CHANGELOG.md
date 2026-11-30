@@ -16,6 +16,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- API-key issuance, worker credential issuance/rotation, and generic config writes
+  now require durable, attributed audit admission before mutation; an audit failure
+  returns an error without applying the change. Generic config writes cannot replace
+  audit history. Applied API-key, worker credential, and worker-session revocations
+  still complete with their existing success statuses when evidence storage fails,
+  but report `Cordum-Audit-Status: unavailable`. No configuration change is required.
+
 - Docs: distinguish replay admission from completion and bound processed-marker and lease guarantees; neither promises exactly-once external effects.
 
 - Approval repair binds the full policy identity: an approved job sent back to
