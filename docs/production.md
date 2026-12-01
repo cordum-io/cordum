@@ -623,7 +623,7 @@ cluster once the pods are ready. Re-run it if you replace the cluster.
    # Output policy check latency
    histogram_quantile(0.99, rate(cordum_scheduler_output_check_latency_seconds_bucket[5m]))
 
-   # Safety kernel evaluation (should be < 5ms p99)
+   # Safety kernel evaluation (5ms p99 is an example alert threshold, not a measured result)
    histogram_quantile(0.99, rate(cordum_scheduler_output_eval_duration_seconds_bucket[5m]))
    ```
 

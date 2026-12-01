@@ -39,13 +39,25 @@ Primary code paths:
 Run:
 
 ```bash
-go run ./cmd/cordum-mcp --addr http://localhost:8081 --api-key "$CORDUM_API_KEY" --allow-private-gateway
+go run ./cmd/cordum-mcp --addr https://localhost:8081 --api-key "$CORDUM_API_KEY" --allow-private-gateway
 ```
+
+The default compose stack serves the gateway over HTTPS with a development
+CA (`./certs/ca/ca.crt`). Point `cordum-mcp` at it with
+`--addr https://localhost:8081 --cacert ./certs/ca/ca.crt` (or
+`CORDUM_TLS_CA=./certs/ca/ca.crt`); the CA is trusted in addition to the
+system roots, and certificate verification stays on.
 
 Flags:
 
-- `--addr` (default `http://localhost:8081`)
+- `--addr` (default `http://localhost:8081`; the compose stack needs
+  `https://localhost:8081`)
 - `--api-key` (or `CORDUM_API_KEY`)
+- `--cacert` (or `CORDUM_TLS_CA`, the name `cordumctl` and `cordum-agentd`
+  use): PEM CA certificate(s) the gateway's TLS certificate may chain to,
+  added to the system roots. `cordum-mcp` refuses to start if the file
+  cannot be read or holds no certificate. There is no option to skip
+  verification.
 - `--allow-private-gateway` (or `CORDUM_MCP_ALLOW_PRIVATE_GATEWAY=true`;
   default `false`): allow a gateway on `localhost` or a private or loopback
   address. Without it, every gateway call to such an `--addr`, the default
@@ -193,6 +205,15 @@ as the consume-time `PolicySnapshot`. Lifecycle conflicts (rejected /
 expired / consumed / args_mismatch / policy_mismatch / self_approval /
 cross_tenant / not_found) surface as JSON-RPC `-32096` with
 `error.data.kind` carrying the typed conflict family.
+
+The consume path is wired only when `mcp.policy_gate_enabled=true`; the
+`mcp.policy_gate wired` boot line reports it as `approval_hold_active`.
+With the flag off, the registry's `RequiresApproval` gate still holds the
+call and replies `-32099` with an `approval_ref`, but nothing consumes the
+ref: a retry that carries `_approval_ref` is held as a new call and gets a new
+approval. Without the flag, retry with the same args and no
+`_approval_ref`; once the approval is approved, that retry claims it and
+runs the call once.
 
 A `/mcp/message` POST
 that names no MCP session (a `"type": "http"` client) runs in its own
@@ -359,8 +380,8 @@ when one is set. Unless `--allow-private-gateway`
 to `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`,
 `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `::1`, `fe80::/10`,
 `fc00::/7` or a multicast address. The connection is then pinned to the
-checked addresses. A local gateway such as the default
-`http://localhost:8081` therefore needs `--allow-private-gateway`.
+checked addresses. A local gateway such as
+`https://localhost:8081` therefore needs `--allow-private-gateway`.
 
 ### `cordumctl mcp upstream`
 
@@ -1107,7 +1128,7 @@ Response example:
 Quick status check:
 
 ```bash
-curl -sS http://localhost:8081/mcp/status \
+curl -sS --cacert ./certs/ca/ca.crt https://localhost:8081/mcp/status \
   -H "X-API-Key: $CORDUM_API_KEY" \
   -H "X-Tenant-ID: default"
 ```
@@ -1189,7 +1210,7 @@ and requests no approvals.
   "mcpServers": {
     "cordum": {
       "command": "cordum-mcp",
-      "args": ["--addr", "http://localhost:8081", "--allow-private-gateway"],
+      "args": ["--addr", "https://localhost:8081", "--allow-private-gateway"],
       "env": {
         "CORDUM_API_KEY": "replace-with-api-key"
       }
@@ -1201,13 +1222,13 @@ and requests no approvals.
 ### Claude Code CLI
 
 ```bash
-claude mcp add cordum -- cordum-mcp --addr http://localhost:8081 --allow-private-gateway
+claude mcp add cordum -- cordum-mcp --addr https://localhost:8081 --allow-private-gateway
 ```
 
 ### HTTP/SSE test call
 
 ```bash
-curl -sS -X POST http://localhost:8081/mcp/message \
+curl -sS --cacert ./certs/ca/ca.crt -X POST https://localhost:8081/mcp/message \
   -H "Content-Type: application/json" \
   -H "X-API-Key: $CORDUM_API_KEY" \
   -H "X-Tenant-ID: default" \
@@ -1217,7 +1238,8 @@ curl -sS -X POST http://localhost:8081/mcp/message \
 ### TypeScript custom client (HTTP mode)
 
 ```ts
-const res = await fetch("http://localhost:8081/mcp/message", {
+// Node: start with NODE_EXTRA_CA_CERTS=./certs/ca/ca.crt to trust the dev CA.
+const res = await fetch("https://localhost:8081/mcp/message", {
   method: "POST",
   headers: {
     "Content-Type": "application/json",
@@ -1265,7 +1287,8 @@ console.log(payload);
 The page has no client config snippets. Create an API key under
 **Settings > API Keys** (`/settings/keys`), then configure the client as in
 [Integration Examples](#integration-examples), which point `cordum-mcp` at the
-gateway with `--addr http://localhost:8081 --allow-private-gateway`.
+gateway with `--addr https://localhost:8081 --allow-private-gateway`
+(and the CA trust described under [Transport Modes](#transport-modes)).
 
 ### API-based Configuration
 

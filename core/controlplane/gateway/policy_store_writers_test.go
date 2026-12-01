@@ -26,6 +26,7 @@ import (
 	"github.com/cordum/cordum/core/licensing"
 	"github.com/cordum/cordum/core/policysign"
 	pb "github.com/cordum/cordum/core/protocol/pb/v1"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/connectivity"
@@ -48,6 +49,8 @@ var storeWriterEnvNames = []string{
 // then selects the profile and the strict mode the test asks for.
 func storeWriterEnv(t *testing.T, production bool, strict string) {
 	t.Helper()
+	// Signing tests exercise immediate writes, not the independent approval gate.
+	t.Setenv("CORDUM_POLICY_CHANGE_APPROVAL", "off")
 	for _, entry := range os.Environ() {
 		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, policysign.EnvPublicKeyPrefix) {
 			t.Setenv(name, "")
@@ -313,9 +316,15 @@ func storeWriterVelocityBundle(t *testing.T, payload, stored map[string]any) map
 
 func storeWriterSeed(t *testing.T, s *server, bundles map[string]any) {
 	t.Helper()
-	require.NoError(t, s.configSvc.Set(context.Background(), &configsvc.Document{
+	doc := &configsvc.Document{
 		Scope: packs.PolicyConfigScope, ScopeID: packs.PolicyConfigID, Data: map[string]any{packs.PolicyConfigKey: bundles},
-	}))
+	}
+	current, err := s.configSvc.Get(context.Background(), doc.Scope, doc.ScopeID)
+	if !errors.Is(err, redis.Nil) {
+		require.NoError(t, err)
+		doc.Revision = current.Revision
+	}
+	require.NoError(t, s.configSvc.Set(context.Background(), doc))
 }
 
 func TestVelocityRuleWrite_EnforceStoresSignedBundle(t *testing.T) {

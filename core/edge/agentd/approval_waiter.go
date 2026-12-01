@@ -231,7 +231,7 @@ func decisionFromConsumedEvaluate(resp EvaluateResponse, ref string, waitResult 
 		if reason == "" {
 			reason = boundDecisionText(resp.Reason)
 		}
-		return claude.AgentdDecision{Decision: claude.DecisionAllow, Reason: reason, UpdatedInput: updated}
+		return claude.AgentdDecision{Decision: claude.DecisionAllow, Reason: reason, UpdatedInput: updated, ApprovalRef: ref}
 	default:
 		reason := decisionReason(resp)
 		if reason == "" {

@@ -272,7 +272,7 @@ func TestPolicyPublish_RefusedPublishStoresNoSnapshot(t *testing.T) {
 }
 
 // gatewayConfigWriters names every function in this package that writes a
-// config document, with why it may do so outside commitPolicyWithAudit. A new
+// config document, with why it may do so outside commitConfigWithPolicyAudit. A new
 // or removed writer fails TestGatewayConfigWriters_EachHasAPinnedReason until
 // it is classified here.
 var gatewayConfigWriters = map[string]string{
@@ -286,7 +286,8 @@ var gatewayConfigWriters = map[string]string{
 	"savePackRegistry":                 "writes the pack registry",
 	"savePolicySnapshots":              "stores snapshots after the entry naming them is stored",
 	"storePolicyAudit":                 "writes the policy audit log itself",
-	"commitPolicyWithAudit":            "stores system/policy together with its audit entry",
+	"commitConfigWithPolicyAudit":      "stores system/policy or the pending policy-change doc together with its audit entry",
+	"markPolicyChangeActivated":        "marks a pending policy change activated after its activate entry is stored",
 	"handleCreatePool":                 "writes the pools config in system/default",
 	"handleUpdatePool":                 "writes the pools config in system/default",
 	"deletePoolFromConfig":             "writes the pools config in system/default",

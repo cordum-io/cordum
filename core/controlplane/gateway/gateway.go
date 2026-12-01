@@ -1784,6 +1784,7 @@ func (s *server) registerRoutes(mux *http.ServeMux) error {
 	s.registerRoute(mux, "GET /api/v1/policy/bundles/snapshots/{id}", s.instrumented("/api/v1/policy/bundles/snapshots/{id}", s.handleGetPolicyBundleSnapshot))
 	s.registerRoute(mux, "POST /api/v1/policy/publish", s.instrumented("/api/v1/policy/publish", s.handlePublishPolicyBundles))
 	s.registerRoute(mux, "POST /api/v1/policy/rollback", s.instrumented("/api/v1/policy/rollback", s.handleRollbackPolicyBundles))
+	s.registerRoute(mux, "POST /api/v1/policy/changes/{id}/approve", s.instrumented("/api/v1/policy/changes/{id}/approve", s.handleApprovePolicyChange))
 	s.registerRoute(mux, "GET /api/v1/policy/audit", s.instrumented("/api/v1/policy/audit", s.handleListPolicyAudit))
 	s.registerRoute(mux, "POST /api/v1/policy/replay", s.instrumented("/api/v1/policy/replay", s.handlePolicyReplay))
 	s.registerRoute(mux, "POST /api/v1/policy/analytics", s.instrumented("/api/v1/policy/analytics", s.handlePolicyAnalytics))

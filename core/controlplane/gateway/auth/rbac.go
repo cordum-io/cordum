@@ -73,6 +73,7 @@ const (
 	PermPacksVerify             = "packs.verify"
 	PermPolicyRead              = "policy.read"
 	PermPolicyWrite             = "policy.write"
+	PermPolicyApprove           = "policy.approve"
 	PermPoolsWrite              = "pools.write"
 	PermRuntimeIngest           = "edge.runtime.ingest"
 	PermLLMIngest               = "edge.llm.ingest"
@@ -120,7 +121,7 @@ var AllPermissions = []string{
 	PermLocksRead,
 	PermMCPRead, PermMCPVerify,
 	PermPacksInstall, PermPacksUninstall, PermPacksRead, PermPacksVerify,
-	PermPolicyRead, PermPolicyWrite,
+	PermPolicyRead, PermPolicyWrite, PermPolicyApprove,
 	PermPoolsWrite,
 	PermRuntimeIngest,
 	PermLLMIngest,

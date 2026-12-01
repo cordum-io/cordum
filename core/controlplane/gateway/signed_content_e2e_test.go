@@ -329,6 +329,8 @@ func TestSignedContentEndToEnd_UnsignedPackLeavesKernelPolicyUnchanged(t *testin
 
 func TestSignedContentEndToEnd_StoreWritersKeepStoreLoadable(t *testing.T) {
 	t.Run("velocity-rule-create", func(t *testing.T) {
+		// This test measures signature loadability after immediate activation.
+		t.Setenv("CORDUM_POLICY_CHANGE_APPROVAL", "off")
 		h := signedE2EStack(t, nil)
 		setTestEntitlements(t, h.s, licensing.PlanTeam, func(e *licensing.Entitlements) { e.VelocityRules = true })
 		before := h.identity(t)
@@ -337,6 +339,8 @@ func TestSignedContentEndToEnd_StoreWritersKeepStoreLoadable(t *testing.T) {
 		h.requireNewSnapshot(t, before, pb.DecisionType_DECISION_TYPE_DENY)
 	})
 	t.Run("output-rule-toggle", func(t *testing.T) {
+		// This test measures signature loadability after immediate activation.
+		t.Setenv("CORDUM_POLICY_CHANGE_APPROVAL", "off")
 		h := signedE2EStack(t, func(s *server) {
 			storeWriterSeed(t, s, map[string]any{"signed-e2e/output": storeWriterSigned(t, outputPolicyContent, true)})
 		})

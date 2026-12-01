@@ -104,6 +104,9 @@ beforeEach(() => {
 function ok(): AuditVerifyResult {
   return {
     status: "ok",
+    hmac_activated_seq: 1,
+    unauthenticated_events: 0,
+    integrity: "authenticated",
     total_events: 420,
     verified_events: 420,
     gaps: [],
@@ -117,6 +120,9 @@ function ok(): AuditVerifyResult {
 function partial(): AuditVerifyResult {
   return {
     status: "partial",
+    hmac_activated_seq: 1,
+    unauthenticated_events: 0,
+    integrity: "authenticated",
     total_events: 30,
     verified_events: 30,
     gaps: [
@@ -134,6 +140,9 @@ function partial(): AuditVerifyResult {
 function compromised(): AuditVerifyResult {
   return {
     status: "compromised",
+    hmac_activated_seq: 1,
+    unauthenticated_events: 0,
+    integrity: "hash_chain_only",
     total_events: 10,
     verified_events: 7,
     gaps: [
@@ -219,6 +228,57 @@ describe("buildAuditDrillDownHref", () => {
 // Render branches
 // ---------------------------------------------------------------------------
 
+describe.each([false, true])("R11B widget compact=%s", (compact) => {
+  it.each([
+    ["authenticated", undefined, "Authenticated", "ok"],
+    ["hash_chain_only", undefined, "Hash-chain only", "hash_only"],
+    ["authenticated", "hmac_missing", "CHAIN COMPROMISED", "compromised"],
+    ["authenticated", "hmac_mismatch", "CHAIN COMPROMISED", "compromised"],
+    ["authenticated", "hmac_unverified", "Authentication unavailable", "unavailable"],
+  ] as const)("renders %s / %s consistently", (integrity, gap, label, state) => {
+    queryState.data = { ...ok(), integrity, hmac_activated_seq: 10, unauthenticated_events: 9,
+      gaps: gap ? [{ at_seq: 20, type: gap }] : [] };
+    const { container } = render(<ChainIntegrityWidget tenant="acme" compact={compact} />);
+    expect(container.querySelector("[data-state]")?.getAttribute("data-state")).toBe(state);
+    expect(container.textContent).toContain(label);
+    expect(container.textContent).toContain("9 events before activation");
+    expect(container.textContent).toContain("HMAC activation: seq 10");
+    expect(container.textContent).toMatch(/hash linkage/i);
+    if (state !== "ok") expect(container.querySelector(".text-success")).toBeNull();
+    if (state === "unavailable") expect(container.textContent).not.toMatch(/tamper|retention trimmed/i);
+  });
+
+  it("keeps unknown partial evidence distinct from retention", () => {
+    queryState.data = { ...ok(), status: "partial" };
+    const { container } = render(<ChainIntegrityWidget tenant="acme" compact={compact} />);
+    expect(container.textContent).toContain("Authentication unavailable");
+    expect(container.textContent).not.toMatch(/Authenticated|RETENTION TRIMMED/);
+  });
+
+  it("shows no activation without a success tone", () => {
+    queryState.data = { ...ok(), hmac_activated_seq: 0, unauthenticated_events: 420, integrity: "hash_chain_only" };
+    const { container } = render(<ChainIntegrityWidget tenant="acme" compact={compact} />);
+    expect(container.textContent).toContain("HMAC activation: None");
+    expect(container.textContent).toContain("420 events before activation");
+    expect(container.querySelector(".text-success")).toBeNull();
+  });
+});
+
+it("keeps mixed failure, missing-key and retention evidence separate", () => {
+  queryState.data = { ...ok(), gaps: [
+    { at_seq: 1, type: "retention_trimmed" },
+    { at_seq: 20, type: "hmac_unverified" },
+    { at_seq: 22, type: "hmac_missing" },
+  ] };
+  const { container } = render(<ChainIntegrityWidget tenant="acme" />);
+  expect(container.querySelector("[data-state]")?.getAttribute("data-state")).toBe("compromised");
+  expect(container.textContent).toContain("Required signature missing");
+  expect(container.textContent).toContain("1 tamper signal");
+  expect(container.textContent).toContain("1 authentication gap(s)");
+  expect(container.querySelector("a")?.getAttribute("href")).toBe("/audit?seqFrom=20&seqTo=22");
+  expect(container.textContent).not.toContain("No tampering detected");
+});
+
 describe("ChainIntegrityWidget rendering", () => {
   it("renders loading state with aria-busy and 'Checking audit chain…' after admin triggers verify", () => {
     // Widget defaults to not_checked — a page open never auto-fetches
@@ -277,7 +337,7 @@ describe("ChainIntegrityWidget rendering", () => {
     expect(root?.getAttribute("data-state")).toBe("ok");
     expect(ctx.container.textContent).toContain("420");
     expect(ctx.container.textContent).toContain("/ 420");
-    expect(ctx.container.textContent).toContain("VERIFIED");
+    expect(ctx.container.textContent).toContain("Authenticated");
     expect(ctx.container.textContent).toContain("7-day window");
   });
 
@@ -405,6 +465,7 @@ describe("ChainIntegrityWidget responsive + dark-mode discipline", () => {
 
   it("compromised gap-stat list wraps rather than overflowing on narrow viewports", () => {
     queryState.data = {
+      ...compromised(),
       status: "compromised",
       total_events: 5,
       verified_events: 2,
@@ -479,7 +540,7 @@ describe("ChainIntegrityWidget compact variant", () => {
     expect(
       ctx.container.querySelector(".grid.grid-cols-1.sm\\:grid-cols-3"),
     ).toBeNull();
-    expect(ctx.container.textContent).toContain("VERIFIED");
+    expect(ctx.container.textContent).toContain("Authenticated");
     expect(ctx.container.textContent).toContain("420 of 420 events");
   });
 

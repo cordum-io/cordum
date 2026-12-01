@@ -21,6 +21,7 @@ import {
 import { server } from "@/test-utils/msw";
 import { useConfigStore } from "@/state/config";
 import AuditLogPage from "./AuditLogPage";
+import type { AuditVerifyResult } from "@/api/generated/model/auditVerifyResult";
 
 // Shape consumed by the SIEM-feed endpoint /api/v1/audit/events. Mirrors
 // the OpenAPI `AuditEvent` schema (orval-generated at
@@ -386,6 +387,45 @@ function defaultAuthConfigEnforcing() {
   );
 }
 
+describe("R11B event authentication", () => {
+  const chain: AuditVerifyResult = {
+    status: "ok", total_events: 40, verified_events: 40, gaps: [],
+    retention_boundary_seq: 1, first_seq: 1, last_seq: 40,
+    hmac_activated_seq: 10, unauthenticated_events: 9, integrity: "authenticated",
+  };
+  it.each([
+    [9, {}, "Hash-chain only"],
+    [10, {}, "Verified"],
+    [20, { integrity: "hash_chain_only" }, "Hash-chain only"],
+    [20, { gaps: [{ at_seq: 20, type: "hmac_missing" }] }, "Unverified"],
+    [20, { gaps: [{ at_seq: 20, type: "hmac_mismatch" }] }, "Unverified"],
+    [20, { gaps: [{ at_seq: 20, type: "hmac_unverified" }] }, "Authentication unavailable"],
+    [20, { status: "partial" }, "Authentication unavailable"],
+    [20, { gaps: [{ at_seq: 21, type: "hmac_missing" }] }, "Authentication unavailable"],
+    [20, { hmac_activated_seq: 0 }, "Hash-chain only"],
+    [20, { integrity: undefined, hmac_activated_seq: undefined, unauthenticated_events: undefined }, "Hash-chain only"],
+    [20, { gaps: [{ at_seq: 20, type: "retention_trimmed" }] }, "Pending"],
+  ] satisfies [number, Partial<AuditVerifyResult>, string][])("seq %s / %j shows %s", async (seq, override, label) => {
+    setUserRole("admin");
+    server.use(defaultAuthConfigEnforcing(),
+      http.get("*/api/v1/audit/events", () => HttpResponse.json({
+        items: [makeEntry(1, { seq })], total: 1, next_cursor: "",
+      })),
+      http.get("*/api/v1/audit/verify", () => HttpResponse.json({ ...chain, ...override })),
+    );
+    const view = renderWithProviders(<NuqsTestingAdapter searchParams=""><AuditLogPage /></NuqsTestingAdapter>);
+    await waitFor(() => expect(view.container.querySelector("tbody tr")).not.toBeNull());
+    fireEvent.click(view.container.querySelector("tbody tr") as HTMLElement);
+    await waitFor(() => {
+      const drawer = view.container.querySelector("[role=dialog]");
+      expect(drawer?.textContent).toContain(label);
+      if (label !== "Verified") expect(drawer?.textContent).not.toMatch(/\bVerified\b/);
+      if (label === "Authentication unavailable") expect(drawer?.textContent).not.toMatch(/tamper detected|retention-trimmed/);
+      if (label === "Pending") expect(drawer?.textContent).toContain("retention-trimmed");
+    });
+  });
+});
+
 describe("AuditLogPage Block D — drilldown drawer (DoD #4 amended)", () => {
   it("clicking a row opens the drilldown drawer with event metadata", async () => {
     setUserRole("admin");
@@ -478,7 +518,7 @@ describe("AuditLogPage Block D — drilldown drawer (DoD #4 amended)", () => {
     expect(container.textContent).toContain("policy-only audit entries");
   });
 
-  it("drilldown shows 'Verified' for an event whose seq is within window and not in gaps", async () => {
+  it("drilldown shows 'Verified' only with explicit activated authentication", async () => {
     setUserRole("admin");
     server.use(
       defaultAuthConfigEnforcing(),
@@ -499,6 +539,9 @@ describe("AuditLogPage Block D — drilldown drawer (DoD #4 amended)", () => {
           retention_boundary_seq: 100,
           first_seq: 100,
           last_seq: 500,
+          hmac_activated_seq: 100,
+          unauthenticated_events: 0,
+          integrity: "authenticated",
         }),
       ),
     );

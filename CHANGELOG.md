@@ -6,6 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- `core/execgrant` OpenTrustFile loads executor grant trust from one operator file and publishes reloads atomically; no service uses it yet, and it performs no key custody, revocation or epoch checks.
 - `core/execgrant` Verify authenticates signed grants against the executor's context; no service calls it yet, and revocation, authority epochs, usage counts and operator ceilings are not checked.
 - Typed `core/k8sapply` v1 proposal validation and canonical grant-action parameters; executes nothing and is not yet used by any service.
 
@@ -15,6 +16,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   at each append, in the store and the cordumctl governance helper (task-f6a68292).
 
 ### Fixed
+- Dashboard audit verification distinguishes authenticated integrity from hash-chain-only linkage, shows events before HMAC activation, and reports missing, mismatched or unavailable signatures without a verified badge. No configuration changes are required.
+
+- Edge agentd: when identical concurrent hook calls share one inline approval, each call's decision event carries the approval_ref, not only the first call's (task-d75a7d59).
+
+- Audit chain verification lists at most 1,000 `missing` gap entries per walk while keeping the `compromised` verdict, and stops when its request context is cancelled (task-f52688f1).
+
+- API-key issuance, worker credential issuance/rotation, and generic config writes
+  now require durable, attributed audit admission before mutation; an audit failure
+  returns an error without applying the change. Generic config writes cannot replace
+  audit history. Applied API-key, worker credential, and worker-session revocations
+  still complete with their existing success statuses when evidence storage fails,
+  but report `Cordum-Audit-Status: unavailable`. No configuration change is required.
+
+- Edge approvals: a program named by a path is bound only when the hook hashed the file exactly as written (task-d640f7fc).
 
 - Docs: distinguish replay admission from completion and bound processed-marker and lease guarantees; neither promises exactly-once external effects.
 
@@ -307,6 +322,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Documentation
 
+- Docs: clarify async output quarantine's first-release limit and the snapshot binding required to repair an approved job (task-2af674a9).
+
+- Pack policy snapshots: correct `docs/pack.md` to describe install-order changes
+  that change the winning rule or default, and stability for bundle comments and
+  `installed_at` edits that preserve merge order (task-b4eaa1d5).
+
 - Input policy: `docs/safety/decision-thresholds.md` and claim CLM-086 now state that the `require_human` thresholds act only on input deny rules marked `reviewable: true`, and name the tests that cover it (task-4adb51d1).
 
 - Edge observe contract: clarify that reachable governance applies deny, approval and
@@ -328,6 +349,40 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - OpenAPI: `PUT /api/v1/policy/output/rules/{id}` (`upsertOutputRule`) now describes what the gateway does. It enables or disables an existing output rule, takes a body with only `enabled`, and returns the rule id, `enabled`, `bundle_id` and `updated_at`. The spec lists its `403` and `404` responses, its `409` (`POLICY_SIGNING_REQUIRED` when, under enforce, the stored bundle holding the rule does not verify; `POLICY_VERSION_CONFLICT` when the policy changed during the write) and its `503` (`POLICY_SIGNING_REQUIRED` when, under enforce, no trusted policy signing key resolves). The regenerated dashboard, TypeScript and Python clients type the body and result as `OutputRuleToggleRequest` and `OutputRuleToggleResult` (task-8823f912).
 
 ### Breaking changes
+
+- Policy changes need a second principal in the production profile. A write
+  through the policy routes that changes an enabled policy bundle (publish,
+  rollback, bundle PUT and DELETE, global policy PUT, velocity rule create,
+  update and delete, output rule upsert) no longer takes effect at once. It
+  answers 202 with `{"status": "pending_approval", "change_id": "..."}` and
+  stores a pending change. The change becomes active only when a different
+  principal calls `POST /api/v1/policy/changes/{id}/approve`, which the
+  gateway authorizes like the other policy write routes and with the new
+  `policy.approve` permission (admins hold it through `admin.*`). The
+  author's own approval, from the same user, the same API key owner or an
+  overlapping identity, is refused with 403 `self_approval_denied` and
+  changes nothing. A change proposed without an authenticated author can
+  never be approved. If the policy changes after the proposal, the approval
+  answers 409 `POLICY_VERSION_CONFLICT` and the change must be proposed
+  again. Propose, approve and activate each store a policy audit entry
+  (`policy_change.propose`, `policy_change.approve`,
+  `policy_change.activate`); when that entry cannot be stored, the call
+  answers 500 and the step does not happen. Writes that touch
+  only disabled bundles commit as before. Policy pack install and resign are
+  not covered. Operators: `CORDUM_POLICY_CHANGE_APPROVAL` controls this. It
+  is on by default in the production profile and off elsewhere; `off`,
+  `false`, `0` or `no` turn it off, and any other value turns it on. Before
+  upgrading a production deployment where one administrator publishes
+  policy alone, grant `policy.approve` to a second principal or set the
+  variable to `off`. The OpenAPI spec and the generated Python, TypeScript
+  and dashboard clients add the 202 response and `approvePolicyChange`
+  (task-b4a3efcb).
+
+- `PUT /api/v1/policy/shadows/{id}` uses the same candidate validation as
+  bundle PUT. Content that parses but fails validation, such as an invalid
+  or unsafe pattern, now returns 400 `POLICY_VALIDATION_FAILED` and stores
+  nothing. Shadows stored earlier are not re-validated. No configuration
+  needs review (task-f7d6c906).
 
 - Approval decisions require a writable policy audit log (config-service Redis).
   Rejecting a job returns 500 and leaves it awaiting approval if its audit entry
@@ -637,6 +692,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   `--allow-unauthenticated-http` is passed (#492, task-ee0dc819).
 
 ### Changed
+
+- Docs: the public claims baseline (`docs/contract/public-claims-baseline.md` and
+  `docs/contract/public-claims/`) classifies the protection, security, support, maturity and
+  benchmark statements in README.md, SECURITY.md, ROADMAP.md, BENCHMARKS.md, `docs/` and the
+  website against `docs/contract/claims.yaml`, which also holds entries for those statements,
+  among them ROADMAP.md's shipped items (CLM-027, CLM-028). `TestPublicClaimsBaseline`, run by
+  `go test ./...`, checks the inventory. The cordum docs statements it classed overstated or
+  unverifiable are now corrected or qualified (M0-07-DOCS).
+- Ops documentation: scope configuration, deployment, performance and audit statements to their recorded evidence.
 
 - Edge documentation: scope classifier, agentd and tenant-isolation statements to the recorded contract boundaries and tests.
 
