@@ -32,7 +32,7 @@ Redis requires a password on all connections. The password is set via `REDIS_PAS
 
 ## ACL Configuration
 
-Redis ACL restricts each service to its required key patterns and commands.
+Redis ACL restricts each service to its required key patterns and commands. The gateway writes and verifies the audit chain, so it needs `audit:chain:*` and the HMAC activation key `audit:chain-meta:hmac-activation`: write access for HMAC-keyed appends, which fail closed without it, and read access for verification ([audit chain](audit-chain.md#hmac-activation)). The shipped `config/redis/acl-prod.conf` grants the gateway neither pattern yet (bug task-af62eadc).
 
 ### Files
 

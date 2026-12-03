@@ -24,8 +24,8 @@ export CORDUM_AUDIT_HMAC_KEY="$HMAC_KEY"
 ```
 
 > **Important**: Store this key securely (e.g., Vault, AWS Secrets Manager,
-> K8s Secret). If the key is lost, new events cannot be HMAC-verified, though
-> the SHA-256 chain remains intact.
+> K8s Secret). If the key is lost after HMAC activation, verification reports
+> `partial` with an `hmac_unverified` gap; SHA-256 linkage is still checked.
 
 ### 3. Run a Verification Check
 
@@ -43,7 +43,7 @@ Expected response for a healthy chain:
   "verified_events": 42,
   "gaps": [],
   "hmac_verified": 42,
-  "hmac_skipped": 0
+  "integrity": "authenticated"
 }
 ```
 
@@ -82,7 +82,7 @@ python3 -c "import secrets; print(secrets.token_hex(32))"
    gateway pods. All replicas must use the same key.
 
 3. **Understand verification behavior during rotation**:
-   - Events with **no HMAC tag** (pre-HMAC era): `hmac_skipped` (not failure)
+   - Events with **no HMAC tag**: before HMAC activation, `hmac_skipped` (not failure); at or after it, an `hmac_missing` gap and `compromised`
    - Events signed with **old key**: `hmac_mismatch` under new key (expected)
    - Events signed with **new key**: `hmac_verified`
 
@@ -111,7 +111,7 @@ python3 -c "import secrets; print(secrets.token_hex(32))"
 |---|---|---|
 | `verify.status` | `ok` | Any `compromised` → PagerDuty |
 | `hmac_verified` | = `total_events` | < 90% → Warning |
-| `hmac_skipped` | 0 (post-rollout) | > 0 after full rollout → Investigate |
+| `hmac_skipped` | = `unauthenticated_events` (pre-activation history) | Any `hmac_missing` gap → `compromised` → PagerDuty |
 | CAS retry rate | < 5% | > 20% → Redis contention |
 
 ### Prometheus Metrics

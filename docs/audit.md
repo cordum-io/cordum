@@ -405,13 +405,16 @@ backend's human-readable attribution:
   type, agent, and an inclusive date range, all serialised to the URL.
 - **Detail drawer** — explains who/what acted, when, where, and why, with
   redacted input/output previews and trace/artifact pointers (never a raw
-  payload dump) plus the per-row chain-signature verdict
-  (verified / unverified / pending).
+  payload dump) plus the per-row chain-signature verdict (verified /
+  unverified / pending / hash-chain only / authentication unavailable).
 - **Export visible (CSV)** — downloads the currently loaded rows through the
   shared RFC-4180 helper (formula-injection guarded) with a `Summary` column and
   every named field. A warning distinguishes this visible-slice export from the
   audit-complete compliance bundle (§7) and flags when more rows remain unloaded.
-- **Chain integrity widget** — tenant-wide verified/unverified/pending status.
+- **Chain integrity widget** — tenant-wide chain status that tells authenticated
+  integrity apart from hash-chain-only linkage, shows the events before HMAC
+  activation and the activation seq, and never shows missing, mismatched or
+  unavailable signatures as verified.
 
 ## See Also
 

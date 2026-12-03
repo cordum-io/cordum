@@ -322,6 +322,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Documentation
 
+- Docs: `docs/audit-chain.md`, `docs/api/audit-verify.md`, `docs/audit-operations.md`, `docs/redis-security.md` and `docs/audit.md` now state audit HMAC activation: an unsigned event after activation is an `hmac_missing` gap and verification is `compromised`, verifying without the key is `partial` with `hmac_unverified`, the verify response's `hmac_activated_seq`, `unauthenticated_events` and `integrity` fields, the gateway's Redis access to `audit:chain-meta:hmac-activation`, and the dashboard's authenticated versus hash-chain-only display (task-f25f0f2a).
+
 - Docs: clarify async output quarantine's first-release limit and the snapshot binding required to repair an approved job (task-2af674a9).
 
 - Pack policy snapshots: correct `docs/pack.md` to describe install-order changes
