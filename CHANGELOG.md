@@ -893,6 +893,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   that a Redis outage falls back to in-memory limits: the Redis-backed limiter denies while
   Redis is unreachable. The failure and partition behavior contract records that its cited
   tests pass at `da5f9bda` (task-ca72211e).
+- Docs: docs/edge-policy.md now states that a server-side approval wait re-checks the caller's credential and the policy before it consumes the approval (task-79592f10).
 - `cordumctl pack install`, upgrades and uninstall use the gateway pack API,
   applying the gateway's checks to every install. Install requires `packs.install`
   (`auth.PermPacksInstall`) or admin, and prints the returned pack worker credential

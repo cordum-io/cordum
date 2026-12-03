@@ -208,9 +208,9 @@ RPC to poll-and-retry, `/api/v1/edge/evaluate` and a standalone
 `POST /api/v1/edge/approvals/{approval_ref}/wait` endpoint accept opt-in
 inline-wait fields:
 
-- `wait_for_approval: true` (evaluate request only) — after enqueuing or
-  resolving the approval, the handler bound-waits for the approval to leave
-  Pending, then routes through the same consume-once CAS.
+- `wait_for_approval: true` (evaluate request only) — after enqueuing or resolving
+  the approval, the handler bound-waits for it to leave Pending, then re-checks
+  the caller's credential and re-runs the policy check before the consume-once CAS.
 - `approval_wait_timeout_ms` (evaluate or `/wait` body) — caller-requested
   wait budget. Server clamps to a 5-minute maximum and uses 30 seconds when
   omitted or non-positive. Non-positive values fall back to the default; values
@@ -220,9 +220,9 @@ The wait helper polls the EDGE-011 store every 250 ms with `context.WithTimeout`
 and `time.NewTicker`, both released via `defer` so timeout, request cancellation,
 and store errors all exit without leaking goroutines or tickers.
 
-For `wait_for_approval=true` on `/api/v1/edge/evaluate`, a resolved wait routes
-through the same consume helper (approved → consume → `ALLOW`, rejected →
-`DENY`, expired → `DENY`). If the wait times out while the approval is still
+For `wait_for_approval=true` on `/api/v1/edge/evaluate`, a resolved wait first re-checks that the caller's credential still authenticates as the same principal
+and re-runs the policy check. As on a retry, approved → consume → `ALLOW` only on a fresh `REQUIRE_APPROVAL`; rejected or expired → `DENY`.
+A deny that applies by then, a credential that no longer authenticates, or a session that ended during the wait blocks the tool call and leaves the approval unconsumed. If the wait times out while the approval is still
 pending, evaluate returns `DENY` timeout guidance, keeps the action blocked, and
 includes the existing `approval_ref`, `wait_after=approve_then_retry`, and
 terminal copy telling the caller that the action was not run, the approval is
