@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <a href="https://discord.gg/nvHzPCcWWt">Discord</a> · <a href="https://github.com/cordum-io/cordum/discussions">Discussions</a> · <a href="docs/">Docs</a> · <a href="#safety-you-can-verify">Safety Demo</a>
+  <a href="https://cordum.io">Website</a> · <a href="https://discord.gg/nvHzPCcWWt">Discord</a> · <a href="https://github.com/cordum-io/cordum/discussions">Discussions</a> · <a href="docs/">Docs</a> · <a href="#safety-you-can-verify">Safety Demo</a> · <a href="https://x.com/Cordum_io">X</a> · <a href="https://www.linkedin.com/company/cordum/">LinkedIn</a> · <a href="https://bsky.app/profile/cordum.bsky.social">Bluesky</a>
 </p>
 
 ---
